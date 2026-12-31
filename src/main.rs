@@ -532,7 +532,7 @@ impl App {
         let upd = Task::perform(
             blocking(|| {
                 std::thread::sleep(Duration::from_secs(4));
-                clipforge_core::update::check()
+                update_view::check_current()
             }),
             |r| Msg::Upd(update_view::UMsg::Checked(false, r)),
         );
@@ -605,6 +605,16 @@ impl App {
     }
 
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        // A verified portable handoff is already in progress. Do not start new
+        // rendering, capture, setup or demo-selection work while the wrapper is
+        // waiting for this native process to finish. The updater's own messages,
+        // window events and ordinary frames are still handled.
+        if self.update_applying() && matches!(&msg,
+            Msg::Render(_) | Msg::Bc(_) | Msg::Cg(_) | Msg::Setup(_) |
+            Msg::Demo(_) | Msg::S3d(_) | Msg::Archive(_) | Msg::Clip(_) | Msg::Skin(_) |
+            Msg::Settings(_)) {
+            return Task::none();
+        }
         if !matches!(msg, Msg::Frame(_) | Msg::Sample(_) | Msg::ToastPoll | Msg::Gsi(_) | Msg::Lobby(_) | Msg::Refreshed(_) | Msg::Setup(setup_view::SuMsg::Poll) | Msg::Upd(update_view::UMsg::Poll) | Msg::Render(render_view::RMsg::Poll))
             && !matches!(msg, Msg::Px(pixel_view::PxMsg::Tick(_) | pixel_view::PxMsg::Shot(..) | pixel_view::PxMsg::Move(_)) | Msg::Ed(edit_view::EdMsg::Tick(_) | edit_view::EdMsg::Shot(..) | edit_view::EdMsg::Move(_)) | Msg::Peek(_) | Msg::Music(music_view::MMsg::Tick))
          {
@@ -941,7 +951,7 @@ impl App {
     fn view(&self) -> Element<'_, Msg> {
         if smoke_ui() {
             return column![
-                row![text("FragLight R10 · UI smoke").size(17), space::horizontal(), iced::widget::button("Close").on_press(Msg::Close)].spacing(12),
+                row![text("FragLight R11 · UI smoke").size(17), space::horizontal(), iced::widget::button("Close").on_press(Msg::Close)].spacing(12),
                 scrollable(self.effects_step()).height(Length::Fill)
             ].padding(16).spacing(10).into();
         }
@@ -2026,7 +2036,7 @@ fn main() -> iced::Result {
         let safe = std::env::var_os("CLIPFORGE_DATA").map(std::path::PathBuf::from)
             .and_then(|p| p.canonicalize().ok()).zip(std::env::temp_dir().canonicalize().ok())
             .is_some_and(|(p, t)| p.starts_with(&t) && p != t && p.is_dir()
-                && p.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.starts_with("fraglight-r10-ui-smoke-")));
+                && p.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.starts_with("fraglight-r11-ui-smoke-")));
         if !safe { std::process::exit(2); }
     }
     crash_log();
@@ -2064,7 +2074,7 @@ fn main() -> iced::Result {
     }
     if !smoke_ui() { std::thread::spawn(clipforge_core::csgo::recover); }
     let mut app = iced::application(App::new, App::update, App::view)
-        .title("FragLight Custom ReShade 0.32.0-R10")
+        .title("FragLight Custom ReShade 0.32.1-R11")
         .subscription(App::subscription)
         .theme(|_: &App| {
             Theme::custom(

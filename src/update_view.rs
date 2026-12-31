@@ -1,9 +1,9 @@
 // App updates: checked shortly after start and every 6 hours. A new version shows a card at the
-// bottom of the sidebar; "Update" downloads the signed installer, runs it quietly and closes the app,
-// the installer starts the new version.
+// bottom of the sidebar. Only the explicit Update click downloads a verified
+// owner-repo portable executable and starts the safe handoff.
 use crate::{App, H, Msg, blocking, ca, col, mix, white};
 use crate::{ACC, DIM, MONO, RED, TEXT, UI_M};
-use clipforge_core::update::{self, Release};
+use clipforge_core::update::{self, Release,VerifiedUpdate};
 use iced::widget::{Space, column, container, mouse_area, row, text};
 use iced::{Background, Border, Color, Element, Length, Task, mouse};
 use std::sync::Mutex;
@@ -11,6 +11,15 @@ use std::time::Duration;
 
 const HV_GO: u32 = 0;
 const HV_CHECK: u32 = 1;
+pub(crate) const CURRENT_TAG:&str=concat!("v",env!("CARGO_PKG_VERSION"),"-R11");
+pub(crate) fn check_current()->Result<Option<Release>,String>{update::check(CURRENT_TAG)}
+#[derive(Debug,Clone)]
+pub enum UpdateOutcome{Applied,Downloaded(std::path::PathBuf)}
+fn finish_verified(update:VerifiedUpdate)->Result<UpdateOutcome,String>{
+    update.verify()?;
+    if update.request_portable_apply(CURRENT_TAG)? {return Ok(UpdateOutcome::Applied);}
+    update.save_to_downloads().map(UpdateOutcome::Downloaded)
+}
 
 /// MB done, MB total of the running download
 static LOADED: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));
@@ -23,6 +32,8 @@ pub enum UpState {
     /// checked by hand and there's nothing new
     Latest,
     Loading,
+    Applying,
+    Downloaded(std::path::PathBuf),
     Err(String),
 }
 
@@ -31,45 +42,61 @@ pub struct UpUi {
     pub rel: Option<Release>,
     pub state: UpState,
     loaded: (f64, f64),
+    checking:bool,
 }
 
 #[derive(Debug, Clone)]
 pub enum UMsg {
     Check,
+    AutoCheck,
     /// true when the user pressed the button (then "you're up to date" is shown)
     Checked(bool, Result<Option<Release>, String>),
     Install,
     Poll,
-    Ready(Result<std::path::PathBuf, String>),
+    Ready(Result<VerifiedUpdate,String>),
+    Finished(Result<UpdateOutcome,String>),
+    Reveal,
 }
 
 impl App {
+    pub(crate) fn update_applying(&self)->bool {matches!(self.upd.state,UpState::Applying)}
+    fn update_busy(&self)->bool {
+        self.rend.busy_for_selection() || self.bc_sub().is_some() || self.cg_sub().is_some()
+            || self.setup_sub().is_some() || clipforge_core::thumbnail_capture::busy()
+    }
     pub(crate) fn update_check(&mut self, manual: bool) -> Task<Msg> {
-        if matches!(self.upd.state, UpState::Checking | UpState::Loading) {
+        if self.upd.checking || matches!(self.upd.state, UpState::Checking | UpState::Loading | UpState::Applying) {
             return Task::none();
         }
-        if manual {
-            self.upd.state = UpState::Checking;
-        }
-        Task::perform(blocking(update::check), move |r| Msg::Upd(UMsg::Checked(manual, r)))
+        self.upd.checking=true;
+        if manual { self.upd.state = UpState::Checking; }
+        Task::perform(blocking(check_current), move |r| Msg::Upd(UMsg::Checked(manual, r)))
     }
 
     pub(crate) fn upd_update(&mut self, m: UMsg) -> Task<Msg> {
+        // Never close the application during an active render, thumbnail,
+        // bodycam, setup or other recording job. Check again after download.
+        if matches!(&m,UMsg::Install|UMsg::Ready(Ok(_))) && self.update_busy() {
+            self.upd.state=UpState::Err(t!("Finish the active recording or setup before updating FragLight.").into());
+            return Task::none();
+        }
         let u = &mut self.upd;
         match m {
             UMsg::Check => return self.update_check(true),
-            UMsg::Checked(manual, r) => match r {
-                Ok(Some(rel)) => {
-                    u.rel = Some(rel);
-                    u.state = UpState::Idle;
+            UMsg::AutoCheck => return self.update_check(false),
+            UMsg::Checked(manual, r) => {
+                u.checking=false;
+                if matches!(u.state,UpState::Loading|UpState::Applying){return Task::none();}
+                match r {
+                    Ok(Some(rel)) => {u.rel=Some(rel);if !matches!(u.state,UpState::Downloaded(_)){u.state=UpState::Idle;}},
+                    Ok(None) => {u.rel=None;u.state=if manual{UpState::Latest}else{UpState::Idle};},
+                    // Failed background check stays quiet; manual is actionable.
+                    Err(e) => {u.rel=None;u.state=if manual{UpState::Err(e)}else{UpState::Idle};},
                 }
-                Ok(None) => u.state = if manual { UpState::Latest } else { UpState::Idle },
-                // a failed background check stays quiet
-                Err(e) => u.state = if manual { UpState::Err(e) } else { UpState::Idle },
             },
             UMsg::Install => {
                 let Some(rel) = u.rel.clone() else { return Task::none() };
-                if u.state == UpState::Loading {
+                if matches!(u.state,UpState::Loading|UpState::Applying) {
                     return Task::none();
                 }
                 u.state = UpState::Loading;
@@ -89,17 +116,20 @@ impl App {
                 );
             }
             UMsg::Poll => u.loaded = LOADED.lock().map(|l| *l).unwrap_or_default(),
-            UMsg::Ready(Ok(setup)) => match update::install(&setup) {
-                Ok(()) => return iced::exit(),
-                Err(e) => u.state = UpState::Err(e),
+            UMsg::Ready(Ok(update)) => {
+                u.state=UpState::Applying;
+                return Task::perform(blocking(move||finish_verified(update)),|r|Msg::Upd(UMsg::Finished(r)));
             },
-            UMsg::Ready(Err(e)) => u.state = UpState::Err(e),
+            UMsg::Ready(Err(e))|UMsg::Finished(Err(e)) => u.state = UpState::Err(e),
+            UMsg::Finished(Ok(UpdateOutcome::Applied))=>return iced::exit(),
+            UMsg::Finished(Ok(UpdateOutcome::Downloaded(path)))=>u.state=UpState::Downloaded(path),
+            UMsg::Reveal=>if let UpState::Downloaded(path)=&u.state {crate::render_view::reveal(&path.to_string_lossy());},
         }
         Task::none()
     }
 
     pub(crate) fn upd_sub(&self) -> iced::Subscription<Msg> {
-        let mut subs = vec![iced::time::every(Duration::from_secs(6 * 3600)).map(|_| Msg::Upd(UMsg::Check))];
+        let mut subs = vec![iced::time::every(Duration::from_secs(6 * 3600)).map(|_| Msg::Upd(UMsg::AutoCheck))];
         if self.upd.state == UpState::Loading {
             subs.push(iced::time::every(Duration::from_millis(150)).map(|_| Msg::Upd(UMsg::Poll)));
         }
@@ -142,11 +172,17 @@ impl App {
                 let mb = if total > 0.0 { format!("{got:.0} / {total:.0} MB") } else { format!("{got:.0} MB") };
                 c = c.push(bar).push(text(t!("downloading · {mb}", mb)).font(MONO).size(10.5).color(col(DIM)));
             }
+            UpState::Applying => {c=c.push(text(t!("Preparing verified update...")).font(MONO).size(10.5).color(col(DIM)));},
+            UpState::Downloaded(path) => {
+                c=c.push(text(t!("Verified portable update saved. Open the new executable to use it.")).font(MONO).size(10.5).color(col(DIM)))
+                    .push(text(path.to_string_lossy().into_owned()).font(MONO).size(10.5).color(col(DIM)))
+                    .push(self.upd_btn(HV_GO,t!("Show file").into(),Msg::Upd(UMsg::Reveal)));
+            },
             UpState::Err(e) => {
-                c = c.push(text(e.clone()).font(MONO).size(10.5).color(col(RED))).push(self.upd_btn(HV_GO, t!("Try again").into(), Msg::Upd(UMsg::Install)));
+                c = c.push(text(clipforge_core::i18n::tr_any(e).to_owned()).font(MONO).size(10.5).color(col(RED))).push(self.upd_btn(HV_GO, t!("Try again").into(), Msg::Upd(UMsg::Install)));
             }
             _ => {
-                c = c.push(text(t!("restarts the app, takes a few seconds")).font(MONO).size(10.5).color(col(DIM))).push(self.upd_btn(HV_GO, t!("Update").into(), Msg::Upd(UMsg::Install)));
+                c = c.push(text(t!("Downloads and verifies the new FragLight version")).font(MONO).size(10.5).color(col(DIM))).push(self.upd_btn(HV_GO, t!("Update").into(), Msg::Upd(UMsg::Install)));
             }
         }
         let card = container(c).padding([12, 14]).width(Length::Fill).style(|_| container::Style {
@@ -163,7 +199,9 @@ impl App {
         let (msg, c) = match (&u.state, &u.rel) {
             (UpState::Checking, _) => (t!("checking...").to_string(), col(DIM)),
             (UpState::Loading, _) => (t!("downloading the update...").to_string(), col(ACC)),
-            (UpState::Err(e), _) => (e.clone(), col(RED)),
+            (UpState::Applying,_) => (t!("Preparing verified update...").to_string(),col(ACC)),
+            (UpState::Downloaded(path),_) => (path.to_string_lossy().into_owned(),col(ACC)),
+            (UpState::Err(e), _) => (clipforge_core::i18n::tr_any(e).to_owned(), col(RED)),
             (_, Some(r)) => (t!("version {v} is out, the Update button is in the sidebar", v = r.version.clone()), col(ACC)),
             (UpState::Latest, None) => (t!("this is the latest version").to_string(), col(TEXT)),
             _ => (String::new(), col(DIM)),

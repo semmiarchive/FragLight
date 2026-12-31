@@ -429,6 +429,8 @@ struct Painter {
     checked: u32,
     // ticks the recording seeks back to from the end of their round (see drops_full_packet)
     seeks: Vec<u32>,
+    // Keep an initial full-packet anchor even if a replay seek falls in the first round.
+    snapshots: SnapshotRetention,
     right_hand: bool,
 }
 
@@ -464,6 +466,30 @@ const ROUND_MAX: u32 = 64 * 180;
 // Without the snapshots of that round the game starts from an earlier one and takes the banner off.
 fn drops_full_packet(seeks: &[u32], tick: u32) -> bool {
     seeks.iter().any(|&s| tick <= s && s - tick < ROUND_MAX)
+}
+
+/// The first full packet is the bootstrap anchor for CS2's initial seek to tick 0.
+/// Class baselines can be introduced only by later ordinary packets (for example
+/// CFlashbang). If every early snapshot is pruned for a round-end replay, CS2 can
+/// try to seek to tick 0 from a future full packet and fail GetClassBaseline.
+/// Keep the original bootstrap unconditionally, including a duplicate/earlier
+/// tick in non-monotonic input. Only later snapshots within the existing,
+/// documented round-replay window are eligible for removal; everything else
+/// remains in the stream. This is safe even when the first round itself is the
+/// selected highlight, and also when rewriting without a skin plan for no_end.
+#[derive(Default)]
+struct SnapshotRetention {
+    first_full_tick: Option<u32>,
+}
+impl SnapshotRetention {
+    fn should_drop(&mut self, seeks: &[u32], tick: u32) -> bool {
+        let Some(first) = self.first_full_tick else {
+            self.first_full_tick = Some(tick);
+            return false;
+        };
+        if tick <= first { return false; }
+        drops_full_packet(seeks, tick)
+    }
 }
 
 // On the tick of the match's last kill the game gets this message and the phase "match over", and at once
@@ -532,7 +558,7 @@ impl DemoRewriter for Painter {
     }
 
     fn rewrite_demo_message(&mut self, _: &Context, tick: u32, kind: EDemoCommands, _: &[u8]) -> Result<MessageRewrite, ParserError> {
-        let drop = kind == EDemoCommands::DemFullPacket && drops_full_packet(&self.seeks, tick);
+        let drop = kind == EDemoCommands::DemFullPacket && self.snapshots.should_drop(&self.seeks, tick);
         Ok(if drop { MessageRewrite::Drop } else { MessageRewrite::Keep })
     }
 
@@ -1017,6 +1043,32 @@ mod tests {
         assert!(d(130561) && d(126721) && d(132560));
         assert!(!d(119041) && !d(132561) && !d(134401));
         assert!(!drops_full_packet(&[], 130561));
+    }
+
+    #[test]
+    fn bootstrap_snapshot_survives_first_round_replay() {
+        // Actual FACEIT repro: R10 dropped 1, 3841 and 7681, then CS2 tried
+        // to seek to tick 0 from 11521; class 75 was not in the signon baseline.
+        let ticks = [1, 3841, 7681, 11521, 15361];
+        let mut policy = SnapshotRetention::default();
+        let retained: Vec<_> = ticks.into_iter().filter(|&t| !policy.should_drop(&[9000], t)).collect();
+        assert_eq!(retained, vec![1, 11521, 15361]);
+        assert_eq!(retained.first(), Some(&ticks[0]));
+    }
+
+    #[test]
+    fn snapshot_retention_keeps_earliest_and_only_prunes_target_rounds() {
+        let ticks = [1, 1, 3841, 7681, 11521, 119041, 126721, 130561, 132560, 134401];
+        let mut no_seek = SnapshotRetention::default();
+        assert!(ticks.iter().all(|&t| !no_seek.should_drop(&[], t)));
+        let mut policy = SnapshotRetention::default();
+        let retained: Vec<_> = ticks.into_iter().filter(|&t| !policy.should_drop(&[9000, 132560], t)).collect();
+        assert_eq!(retained, vec![1, 1, 11521, 119041, 134401]);
+        let mut partial = SnapshotRetention::default();
+        assert!(!partial.should_drop(&[132560], 130561)); // initial packet even in replay window
+        assert!(!partial.should_drop(&[132560], 130560)); // non-monotonic/earlier anchor
+        assert!(partial.should_drop(&[132560], 132560));
+        assert!(!partial.should_drop(&[132560], 134401));
     }
 
     // The phases of a match in a demo

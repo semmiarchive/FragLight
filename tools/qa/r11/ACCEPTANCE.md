@@ -22,3 +22,8 @@ The harness expects `input output plan full|none|knife|variant1479 seek[,seek...
 ## Limits
 
 The observed failure was reproduced structurally. File tests are not a substitute for an in-engine playback comparison; CS2/HLAE, actual recording and multiplayer were not launched during this acceptance. R10 released source and binaries remain intact.
+## Updater and portable package acceptance
+
+Seven pure tests of the exact R11 updater module passed: full release version comparison including R revision, invalid/duplicate/missing digest metadata rejection, exact GitHub redirect host rules, local file SHA-256/size rejection, private/public metadata routing, nonce acknowledgement validation and preserved historical signature rejection. These tests invoke no network or installation.
+
+The outer-launcher guard suite passed 22 checks, including invalid identity/session/path/tag/hash/size/newer-version request rejection, and a harmless live wrapper fixture rejected a deliberately invalid repository request. No real update replacement was executed. The final standalone package was verified against its full 208-file manifest in a clean one-EXE launch directory, with bundled Node/native parser loaded, repeat extraction unchanged and a synthetic invalid demo rejected. The isolated native R11 GUI smoke exited normally; no real user profile, game or network updater was launched.

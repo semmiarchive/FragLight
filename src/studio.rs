@@ -4,7 +4,7 @@ use crate::{App, H, Msg, blocking, ca, col, fade, grad, mix, white};
 use crate::{ACC, DIM, INK_DARK, LINE, LINE_HI, MONO, MONO_B, TEXT, UI_M};
 use clipforge_core::clip::{self, BLUR_SAMPLES, GAP};
 use clipforge_core::ffmpeg;
-use clipforge_core::rec::video_quality::EngineQuality;
+use clipforge_core::rec::video_quality::{EngineQuality,EngineGraphics,GraphicsField};
 use clipforge_core::settings::{self, RATIOS, RESOLUTIONS};
 use crate::settings_view::ResolutionDraft;
 use iced::widget::{Space, column, container, mouse_area, pick_list, row, slider, space, text, text_input};
@@ -96,15 +96,15 @@ impl FxFlag {
 /// Recording graphics: id, name, caption, badge (all translated where drawn)
 const GFX: [(&str, &str, &str, &str); 5] = [
     ("game", "As in game", "no processing · fastest", ""),
-    ("cine", "Cinematic look", "shadows, bounce light, reflections, film color", ""),
+    ("cine", "Cinematic look", "Technicolor2 · LumaSharpen", ""),
     ("ultra", "Max quality", "2x resolution · no grain or jaggies", "MAX"),
     ("potato", "Potato", "no lighting or shadows", "LOL"),
     ("custom", "Custom ReShade", "choose or import a preset", ""),
 ];
 const GFX_HELP: [&str; 5] = [
     "The game is recorded as is, without ReShade. Fastest render.",
-    "Like the Cinematic preset: the game is recorded through ReShade with depth-based effects: soft shadows in corners, colored bounce light from walls, reflections on floors and glass, glow and film color. Bright and moody, but walls can get grainy.",
-    "The cleanest picture: the game is recorded at twice the needed size and scaled down when assembled, so no jaggies, sharper textures, averaged noise. ReShade uses its own grain-free preset. Needs a virtual resolution above your screen's (AMD VSR or NVIDIA DSR).",
+    "The game is recorded through ReShade with Technicolor2 for richer colors and LumaSharpen for clearer fine detail. Uses the original filter defaults, without depth-based shadows or reflections.",
+    "The cleanest picture: target recording is twice the selected size, scaled down in assembly. ReShade uses its own grain-free preset. Mega needs an active display mode large enough for both doubled dimensions; the actual window and raw frame are checked after launch. A listed mode does not prove that VSR or DSR is active.",
     "The meme highlight look: no lighting or shadows, blurry textures. Only on while recording, your CS2 settings stay as they are.",
     "Choose a prepared look or import your own compatible INI. Only used for offline demo recording.",
 ];
@@ -119,9 +119,9 @@ const FLASH_COLORS: [(&str, &str, u32); 3] = [("pink", "Pink", 0xff7ad9), ("whit
 const VOICE_MODES: [(&str, &str); 4] = [("none", "Off"), ("all", "All"), ("team", "Teammates"), ("enemy", "Enemies")];
 
 /// The in-game rendering preset is independent of the recording look.
-const ENGINE_QUALITIES: [EngineQuality; 5] = [
+const ENGINE_QUALITIES: [EngineQuality; 6] = [
     EngineQuality::AsInGame, EngineQuality::Low, EngineQuality::Medium,
-    EngineQuality::High, EngineQuality::Maximum,
+    EngineQuality::High, EngineQuality::Maximum, EngineQuality::Custom,
 ];
 
 fn engine_quality_name(quality: EngineQuality) -> &'static str {
@@ -131,11 +131,24 @@ fn engine_quality_name(quality: EngineQuality) -> &'static str {
         EngineQuality::Medium => t!("Medium quality"),
         EngineQuality::High => t!("High quality"),
         EngineQuality::Maximum => t!("Maximum quality"),
+        EngineQuality::Custom => t!("Custom graphics"),
     }
 }
 
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+struct QualityChoice(EngineQuality);
+impl std::fmt::Display for QualityChoice {
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {f.write_str(engine_quality_name(self.0))}
+}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+struct GraphicsChoice(GraphicsField,u8);
+impl std::fmt::Display for GraphicsChoice {
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {f.write_str(self.0.choice_label(self.1))}
+}
+
 /// The selected preset is independent of the look toggle; returning to Custom
-/// ReShade reveals the previous preset without altering the Edit effects.
+/// ReShade reveals the selected slot without altering the Edit effects.
+/// Ice/Amber/Arena remain historical stored IDs for Solaris/Neon Pulse/Redline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CustomPreset {
     Ice,
@@ -153,17 +166,17 @@ impl CustomPreset {
     }
     fn caption(self) -> &'static str {
         match self {
-            Self::Ice => t!("Ice Light"),
-            Self::Amber => t!("Amber Film"),
-            Self::Arena => t!("Arena"),
+            Self::Ice => t!("CS2 Solaris"),
+            Self::Amber => t!("CS2 Neon Pulse"),
+            Self::Arena => t!("CS2 Redline"),
             Self::Imported => t!("My preset"),
         }
     }
     fn hint(self) -> &'static str {
         match self {
-            Self::Ice => t!("Cool clean colors, gentle bloom and crisp detail."),
-            Self::Amber => t!("Warm film colors, soft light and a subtle vignette."),
-            Self::Arena => t!("Vivid contrast and sharp details without haze."),
+            Self::Ice => t!("Warm highlights, balanced contrast and bloom."),
+            Self::Amber => t!("Cool cyan and magenta tones with brighter bloom."),
+            Self::Arena => t!("Strong contrast, muted surroundings and vivid reds."),
             Self::Imported => t!("Import a local ReShade .ini preset using supported bundled effects."),
         }
     }
@@ -244,6 +257,7 @@ pub enum CMsg {
     PickReshadeIni,
     ReshadeIniPicked(Option<Result<(String, String), String>>),
     EngineQuality(EngineQuality),
+    EngineGraphics(GraphicsField,u8),
     Hud(&'static str),
     Flash(&'static str),
     Voice(&'static str),
@@ -413,7 +427,13 @@ impl App {
                     }
                 }
             }
-            CMsg::EngineQuality(q) => c.fx.engine_quality = q,
+            CMsg::EngineQuality(q) => c.fx.select_engine_quality(q),
+            CMsg::EngineGraphics(field,value) => {
+                if c.fx.engine_quality==EngineQuality::Custom {
+                    let graphics=c.fx.engine_graphics.get_or_insert_with(EngineGraphics::default);
+                    graphics.set(field,value);
+                }
+            }
             CMsg::Hud(id) => c.fx.hud = id.into(),
             CMsg::Flash(id) => c.fx.flash_color = id.into(),
             CMsg::Voice(id) => c.voice = id.into(),
@@ -833,22 +853,38 @@ impl App {
             gfx_block = gfx_block.push(self.custom_reshade_controls());
         }
 
-        let engine_quality = row(ENGINE_QUALITIES.iter().enumerate().map(|(i, &quality)| {
-            self.pill(
-                H::St(HV_ENGINE_QUALITY + i as u32),
-                engine_quality_name(quality),
-                fx.engine_quality == quality,
-                Msg::Clip(CMsg::EngineQuality(quality)),
-            )
-        })).spacing(8);
+        let engine_quality = pick_list(ENGINE_QUALITIES.into_iter().map(QualityChoice).collect::<Vec<_>>(),
+            Some(QualityChoice(fx.engine_quality)), |q|Msg::Clip(CMsg::EngineQuality(q.0)))
+            .width(Length::Fill).padding([9,12]).text_size(14);
         let mut quality_block = column![
-            sub(t!("Engine graphics quality"), t!("Choose the game graphics preset for offline demo recording. As in game keeps the original game settings.")),
+            sub(t!("Engine graphics quality"), t!("Choose a native CS2 graphics preset. Select Custom graphics to expand individual settings. As in game keeps game settings.")),
             engine_quality,
         ].spacing(10);
-        if fx.rtx {
-            quality_block = quality_block.push(text(t!("ReShade uses CMAA2 instead of MSAA during recording.")).size(12.5).color(col(DIM)));
-        } else if fx.potato {
-            quality_block = quality_block.push(text(t!("The Potato recording look overrides some game quality settings.")).size(12.5).color(col(DIM)));
+        let possible_depth = gfx=="ultra" || (gfx=="custom" && fx.reshade_preset=="imported");
+        if let Some(graphics)=fx.active_engine_graphics() {
+            let mut fields=column![text(t!("Advanced graphics settings")).font(UI_M).size(14).color(col(TEXT))].spacing(8);
+            for field in GraphicsField::ALL {
+                let value=graphics.value(field);
+                let choices=field.values().iter().copied().map(|n|GraphicsChoice(field,n)).collect::<Vec<_>>();
+                let selected=field.values().contains(&value).then_some(GraphicsChoice(field,value));
+                let menu=pick_list(choices,selected,|choice| Msg::Clip(CMsg::EngineGraphics(choice.0,choice.1)))
+                    .width(Length::Fixed(170.0)).padding([7,10]).text_size(13);
+                fields=fields.push(row![text(field.label()).size(13).width(Length::Fill).color(col(TEXT)),menu].spacing(10).align_y(iced::Alignment::Center));
+            }
+            fields=fields.push(text(t!("FSR is locked off to preserve the verified native recording path.")).size(12).color(col(DIM)));
+            if possible_depth && graphics.msaa() {
+                fields=fields.push(text(t!("Depth effects (MXAO / SSR) may not work with MSAA. Your custom anti-aliasing setting is preserved.")).size(12.5).color(col(0xffc857)));
+            }
+            quality_block=quality_block.push(container(fields).padding(14).width(Length::Fill).style(|_|container::Style{
+                background:Some(Background::Color(white(0.03))),
+                border:Border{color:ca(ACC,0.4),width:1.0,radius:12.0.into()},
+                ..Default::default()
+            }));
+        } else if possible_depth {
+            quality_block=quality_block.push(text(t!("Depth-based ReShade presets may use CMAA2 instead of MSAA unless Custom graphics is selected.")).size(12.5).color(col(DIM)));
+        }
+        if fx.potato {
+            quality_block=quality_block.push(text(t!("The Potato recording look overrides some game quality settings.")).size(12.5).color(col(DIM)));
         }
         quality_block = quality_block.push(self.fx_switch(
             FxFlag::LoadCfg,
@@ -1062,6 +1098,24 @@ mod recording_options_tests {
     use super::*;
 
     #[test]
+    fn custom_graphics_seeded_and_retained_across_regular_presets_and_looks() {
+        let mut fx:clip::Fx=serde_json::from_str("{\"engineQuality\":\"maximum\"}").unwrap();
+        assert!(fx.engine_graphics.is_none());
+        fx.select_engine_quality(EngineQuality::Custom);
+        assert_eq!(fx.active_engine_graphics().unwrap().antialias,8);
+        fx.engine_graphics.as_mut().unwrap().set(GraphicsField::Antialias,2);
+        fx.select_engine_quality(EngineQuality::High);
+        assert!(fx.active_engine_graphics().is_none());
+        fx.select_engine_quality(EngineQuality::Custom);
+        set_gfx(&mut fx,"custom");
+        assert_eq!(fx.active_engine_graphics().unwrap().antialias,2);
+        let restored:clip::Fx=serde_json::from_value(serde_json::to_value(fx).unwrap()).unwrap();
+        assert_eq!(restored.engine_quality,EngineQuality::Custom);
+        assert_eq!(restored.active_engine_graphics().unwrap().antialias,2);
+        assert_eq!(gfx_of(&restored),"custom");
+    }
+
+    #[test]
     fn offline_recording_options_are_independent() {
         let mut fx = clip::Fx::default();
         assert_eq!(fx.engine_quality, EngineQuality::AsInGame);
@@ -1078,7 +1132,7 @@ mod recording_options_tests {
         }
         FxFlag::LoadCfg.set(&mut fx, false);
         assert!(!fx.load_cfg);
-        assert_eq!(fx.engine_quality, EngineQuality::Maximum);
+        assert_eq!(fx.engine_quality, EngineQuality::Custom);
         assert_eq!(gfx_of(&fx), "potato");
     }
 

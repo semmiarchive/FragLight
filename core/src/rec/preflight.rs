@@ -152,11 +152,6 @@ fn low_vram(gpus: &[Gpu], rec_fps: u32, ultra: bool) -> Option<(String, f64)> {
     (gb < LOW_VRAM_GB - 0.5).then(|| (g.name.clone(), gb))
 }
 
-// GPU names (for the Mega quality hint about where to enable VSR / DSR)
-pub(crate) fn gpu_names() -> Vec<String> {
-    gpus().iter().map(|g| g.name.clone()).collect()
-}
-
 // Days since 1970-01-01 (Hinnant's algorithm)
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
@@ -231,8 +226,8 @@ fn run(p: &Plan) -> Vec<Issue> {
             };
             v.push(issue("warn", text, vec![name, format!("{mem:.0}"), p.rec_fps.to_string()]));
         }
-        if p.ultra && !crate::rec::display::can_fit(p.width, p.height) {
-            v.push(issue("warn", "Mega quality needs a screen bigger than {0}x{1} and there's no such mode. Enable AMD VSR (Adrenalin → gear → Display → Virtual Super Resolution) or NVIDIA DSR, otherwise clips are recorded at normal resolution", vec![p.width.to_string(), p.height.to_string()]));
+        if p.ultra && crate::rec::display::primary_can_fit(p.width, p.height)==Some(false) {
+            v.push(issue("warn", "No fitting primary-display mode was enumerated for Mega quality at {0}x{1}. The actual game display and recorded frame will be checked after launch.", vec![p.width.to_string(), p.height.to_string()]));
         }
         if on_battery() {
             v.push(issue("warn", "The laptop is on battery: the GPU may clock down and recording gets slower. Better plug in the charger", vec![]));

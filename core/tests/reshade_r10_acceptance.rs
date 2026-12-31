@@ -97,6 +97,25 @@ fn r10_acceptance_local_preset_and_saved_modes() {
     )
     .unwrap();
     assert_valid_import(&bom_fixture);
+    // ReShade can save duplicated technique identifiers. Import must keep the
+    // original file intact and hash the canonical, strictly valid managed copy.
+    let duplicate_source = fixtures.join("duplicate-techniques.ini");
+    let duplicate_text = "Techniques=MXAO@qUINT_mxao.fx,MXAO@qUINT_mxao.fx,Lightroom@qUINT_lightroom.fx\r\nTechniqueSorting=Lightroom@qUINT_lightroom.fx,MXAO@qUINT_mxao.fx,Lightroom@qUINT_lightroom.fx\r\n[qUINT_mxao.fx]\r\nMXAO_SAMPLE_RADIUS=3.0\r\n";
+    let canonical_text = "Techniques=MXAO@qUINT_mxao.fx,Lightroom@qUINT_lightroom.fx\r\nTechniqueSorting=Lightroom@qUINT_lightroom.fx,MXAO@qUINT_mxao.fx\r\n[qUINT_mxao.fx]\r\nMXAO_SAMPLE_RADIUS=3.0\r\n";
+    fs::write(&duplicate_source, duplicate_text).unwrap();
+    assert!(reshade::validate_custom_preset(&duplicate_source).is_ok());
+    let duplicate_managed = PathBuf::from(reshade::import_custom_preset(&duplicate_source).unwrap());
+    assert_eq!(fs::read(&duplicate_source).unwrap(), duplicate_text.as_bytes());
+    assert_eq!(fs::read(&duplicate_managed).unwrap(), canonical_text.as_bytes());
+    assert_eq!(PathBuf::from(reshade::import_custom_preset(&duplicate_source).unwrap()), duplicate_managed);
+    assert!(reshade::validate_selection(true, false, true, "imported", &duplicate_managed.to_string_lossy()).is_ok());
+    // Even introducing only repeated names into an already-managed snapshot
+    // must not evade its strict read/hash guard. This is a QA fixture only.
+    fs::write(&duplicate_managed, duplicate_text).unwrap();
+    assert!(reshade::validate_selection(true, false, true, "imported", &duplicate_managed.to_string_lossy()).is_err());
+    assert!(reshade::import_custom_preset(&duplicate_source).is_err());
+    fs::write(&duplicate_managed, canonical_text).unwrap();
+    assert!(reshade::validate_selection(true, false, true, "imported", &duplicate_managed.to_string_lossy()).is_ok());
     let oversize = fixtures.join("oversized.ini");
     fs::write(&oversize, [b' '; 131_073]).unwrap();
     assert!(reshade::validate_custom_preset(&oversize).is_err());

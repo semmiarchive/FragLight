@@ -19,6 +19,7 @@ pub enum EngineQuality {
     Medium,
     High,
     Maximum,
+    Custom,
 }
 
 // These are the game's video.cfg keys, not launch flags or console cheats.
@@ -39,22 +40,155 @@ const KEYS: [&str; 11] = [
     "setting.videocfg_fsr_detail",
 ];
 
-impl EngineQuality {
-    fn settings(self, reshade: bool) -> Vec<(&'static str, &'static str)> {
-        let mut values = match self {
-            Self::AsInGame => return Vec::new(),
-            Self::Low      => ["0", "2", "0", "0", "0", "0", "0", "0", "0", "0", "0"],
-            Self::Medium   => ["0", "3", "2", "0", "1", "0", "1", "1", "0", "0", "0"],
-            Self::High     => ["1", "4", "4", "0", "2", "1", "2", "2", "2", "1", "0"],
-            Self::Maximum  => ["1", "5", "8", "0", "3", "1", "2", "3", "3", "1", "0"],
-        };
-        // ReShade's existing depth path cannot use MSAA. Applying its CMAA2
-        // exception here keeps its older backup mechanism out of this account.
-        if reshade {
-            values[2] = "0";
-            values[3] = "1";
+/// The custom panel only exposes values already supported by the native
+/// recorder's CS2 video profiles. These are not arbitrary cvar strings.
+/// Keep FSR at its verified native-resolution value until its current game's
+/// other enum values have been verified; the capture dimensions are separate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct EngineGraphics {
+    pub shader: u8,
+    pub filter: u8,
+    /// 0=off, 1=CMAA2, 2/4/8=MSAA samples.
+    pub antialias: u8,
+    pub shadow: u8,
+    pub dynamic_shadows: u8,
+    pub texture: u8,
+    pub particle: u8,
+    pub ao: u8,
+    pub parallax: u8,
+    pub fsr: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphicsField {
+    Shader, Filter, Antialias, Shadow, DynamicShadows,
+    Texture, Particle, Ao, Parallax, Fsr,
+}
+
+impl GraphicsField {
+    pub const ALL: [Self; 10] = [
+        Self::Antialias, Self::Shadow, Self::DynamicShadows, Self::Texture,
+        Self::Filter, Self::Shader, Self::Particle, Self::Ao, Self::Parallax, Self::Fsr,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Shader => t!("Shader detail"),
+            Self::Filter => t!("Texture filtering"),
+            Self::Antialias => t!("Anti-aliasing"),
+            Self::Shadow => t!("Global shadow quality"),
+            Self::DynamicShadows => t!("Dynamic shadows"),
+            Self::Texture => t!("Model / texture detail"),
+            Self::Particle => t!("Particle detail"),
+            Self::Ao => t!("Ambient occlusion"),
+            Self::Parallax => t!("Parallax detail"),
+            Self::Fsr => t!("FidelityFX Super Resolution"),
         }
-        KEYS.into_iter().zip(values).collect()
+    }
+    pub const fn values(self) -> &'static [u8] {
+        match self {
+            Self::Shader | Self::DynamicShadows | Self::Parallax => &[0,1],
+            Self::Filter => &[2,3,4,5],
+            Self::Antialias => &[0,1,2,4,8],
+            Self::Shadow | Self::Particle => &[0,1,2,3],
+            Self::Texture => &[0,1,2],
+            Self::Ao => &[0,2,3],
+            Self::Fsr => &[0],
+        }
+    }
+    pub fn choice_label(self, value: u8) -> &'static str {
+        if !self.values().contains(&value) { return t!("Invalid value"); }
+        match (self,value) {
+            (Self::Antialias,0) => t!("Off"),
+            (Self::Antialias,1) => "CMAA2",
+            (Self::Antialias,2) => "MSAA 2x",
+            (Self::Antialias,4) => "MSAA 4x",
+            (Self::Antialias,8) => "MSAA 8x",
+            (Self::Fsr,0) => t!("Off (native resolution)"),
+            (Self::Ao | Self::Parallax,0) => t!("Off"),
+            (Self::Ao,2) => t!("Medium quality"),
+            (Self::Ao,3) | (Self::Parallax | Self::Shader,1) => t!("High quality"),
+            (Self::DynamicShadows,0) => t!("Sun only"),
+            (Self::DynamicShadows,1) => t!("All shadows"),
+            (Self::Filter,2) => t!("Low quality"),
+            (Self::Filter,3) => t!("Medium quality"),
+            (Self::Filter,4) => t!("High quality"),
+            (Self::Filter,5) => t!("Maximum quality"),
+            (_,0) => t!("Low quality"),
+            (_,1) => t!("Medium quality"),
+            (_,2) => t!("High quality"),
+            (_,3) => t!("Maximum quality"),
+            _ => t!("Invalid value"),
+        }
+    }
+}
+
+impl Default for EngineGraphics {
+    fn default() -> Self { Self::from_preset(EngineQuality::High) }
+}
+
+impl EngineGraphics {
+    /// Seed the first custom selection from the preceding real preset. If As
+    /// in game was selected, use High; never read unrelated Steam profiles.
+    pub const fn from_preset(quality: EngineQuality) -> Self {
+        match quality {
+            EngineQuality::Low => Self {shader:0,filter:2,antialias:0,shadow:0,dynamic_shadows:0,texture:0,particle:0,ao:0,parallax:0,fsr:0},
+            EngineQuality::Medium => Self {shader:0,filter:3,antialias:2,shadow:1,dynamic_shadows:0,texture:1,particle:1,ao:0,parallax:0,fsr:0},
+            EngineQuality::Maximum => Self {shader:1,filter:5,antialias:8,shadow:3,dynamic_shadows:1,texture:2,particle:3,ao:3,parallax:1,fsr:0},
+            _ => Self {shader:1,filter:4,antialias:4,shadow:2,dynamic_shadows:1,texture:2,particle:2,ao:2,parallax:1,fsr:0},
+        }
+    }
+    pub const fn value(self, field: GraphicsField) -> u8 {
+        match field {
+            GraphicsField::Shader => self.shader, GraphicsField::Filter => self.filter,
+            GraphicsField::Antialias => self.antialias, GraphicsField::Shadow => self.shadow,
+            GraphicsField::DynamicShadows => self.dynamic_shadows, GraphicsField::Texture => self.texture,
+            GraphicsField::Particle => self.particle, GraphicsField::Ao => self.ao,
+            GraphicsField::Parallax => self.parallax, GraphicsField::Fsr => self.fsr,
+        }
+    }
+    pub fn set(&mut self, field: GraphicsField, value:u8) -> bool {
+        if !field.values().contains(&value) { return false; }
+        match field {
+            GraphicsField::Shader => self.shader=value, GraphicsField::Filter => self.filter=value,
+            GraphicsField::Antialias => self.antialias=value, GraphicsField::Shadow => self.shadow=value,
+            GraphicsField::DynamicShadows => self.dynamic_shadows=value, GraphicsField::Texture => self.texture=value,
+            GraphicsField::Particle => self.particle=value, GraphicsField::Ao => self.ao=value,
+            GraphicsField::Parallax => self.parallax=value, GraphicsField::Fsr => self.fsr=value,
+        }
+        true
+    }
+    pub fn validate(self) -> Result<(),String> {
+        for field in GraphicsField::ALL {
+            if !field.values().contains(&self.value(field)) {
+                return Err(t!("Invalid custom graphics value: {field}", field=field.label()));
+            }
+        }
+        Ok(())
+    }
+    pub fn msaa(self)->bool {matches!(self.antialias,2|4|8)}
+    fn settings(self) -> Result<Vec<(&'static str,&'static str)>,String> {
+        self.validate()?;
+        // Backend maps only the exact allowlisted value to a static token;
+        // never interpolate arbitrary strings into the game config.
+        const NUMBERS: [&str;9]=["0","1","2","3","4","5","6","7","8"];
+        let n=|v:u8| NUMBERS[v as usize];
+        let values = [n(self.shader),n(self.filter),n(if self.antialias==1 {0}else{self.antialias}),
+            n(u8::from(self.antialias==1)),n(self.shadow),n(self.dynamic_shadows),n(self.texture),
+            n(self.particle),n(self.ao),n(self.parallax),n(self.fsr)];
+        Ok(KEYS.into_iter().zip(values).collect())
+    }
+}
+
+impl EngineQuality {
+    /// Depth-dependent automatic presets retain the historical CMAA2
+    /// compatibility setting. Explicit Custom settings are NEVER overridden.
+    fn settings(self, depth_aa: bool, selected:Option<EngineGraphics>) -> Result<Vec<(&'static str, &'static str)>,String> {
+        if self==Self::AsInGame { return Ok(Vec::new()); }
+        let mut graphics=if self==Self::Custom { selected.unwrap_or_default() }
+            else { EngineGraphics::from_preset(self) };
+        if depth_aa && self!=Self::Custom { graphics.antialias=1; }
+        graphics.settings()
     }
 }
 
@@ -102,14 +236,15 @@ fn replace_existing(text: &str, values: &[(&str, &str)]) -> String {
     out
 }
 
-fn apply(text: &str, quality: EngineQuality, reshade: bool) -> Result<String, String> {
-    let values = quality.settings(reshade);
+fn apply(text: &str, quality: EngineQuality, depth_aa: bool, selected: Option<EngineGraphics>) -> Result<String, String> {
+    let values = quality.settings(depth_aa, selected)?;
     // Never invent an unrecognized/missing key after a game update. Stop and
     // let the user pick As in game rather than silently pretending a preset worked.
     for (key, _) in &values {
         // This newer key exists on current CS2 profiles, but older versions
         // may lack it. In that case leave it untouched, never add it.
-        if find_value(text, key)?.is_none() && *key != "setting.videocfg_parallax_detail" {
+        if find_value(text,key)?.is_none() &&
+            (*key!="setting.videocfg_parallax_detail" || (quality==EngineQuality::Custom && selected.unwrap_or_default().parallax!=0)) {
             return Err(format!("CS2 video configuration lacks {key}; use As in game."));
         }
     }
@@ -180,7 +315,7 @@ fn open_backup(cfg: &Path) -> Result<(fs::File, Backup), String> {
     Ok((lock, backup))
 }
 
-fn stage_at(cfg: &Path, quality: EngineQuality, reshade: bool) -> Result<bool, String> {
+fn stage_at(cfg: &Path, quality: EngineQuality, depth_aa: bool, selected: Option<EngineGraphics>) -> Result<bool, String> {
     if quality == EngineQuality::AsInGame { return Ok(false); }
     // This older ReShade backup is independently restored by the previous recorder.
     // Avoid overlapping ownership of a user's file.
@@ -188,7 +323,7 @@ fn stage_at(cfg: &Path, quality: EngineQuality, reshade: bool) -> Result<bool, S
         return Err("A previous Cinematic recording still has a CS2 video backup. Restore it before selecting a graphics preset.".into());
     }
     let original = fs::read_to_string(cfg).map_err(|e| io_error(cfg, e))?;
-    let applied = apply(&original, quality, reshade)?;
+    let applied = apply(&original, quality, depth_aa, selected)?;
     if original == applied { return Ok(false); }
     let path = backup_path(cfg);
     let backup = Backup { version: BACKUP_VERSION, owner_pid: std::process::id(), original, applied };
@@ -347,7 +482,7 @@ pub struct VideoQualityGuard {
 impl VideoQualityGuard {
     /// Verify that the graphics selection is usable before the recorder clears
     /// any old raw render cache. No video setting is written here.
-    pub fn validate(quality: EngineQuality, reshade: bool) -> Result<(), String> {
+    pub fn validate(quality: EngineQuality, depth_aa: bool, selected: Option<EngineGraphics>) -> Result<(), String> {
         if quality == EngineQuality::AsInGame { return Ok(()); }
         let _guard = transaction_lock();
         recover_locked(); // Finish any interrupted prior session; no new preset writes.
@@ -360,10 +495,10 @@ impl VideoQualityGuard {
             return Err("Recover the previous recording's CS2 video backup before selecting a graphics preset.".into());
         }
         let text = fs::read_to_string(&cfg).map_err(|e| io_error(&cfg, e))?;
-        apply(&text, quality, reshade).map(|_| ())
+        apply(&text, quality, depth_aa, selected).map(|_| ())
     }
 
-    pub fn prepare(quality: EngineQuality, reshade: bool) -> Result<Option<Self>, String> {
+    pub fn prepare(quality: EngineQuality, depth_aa: bool, selected: Option<EngineGraphics>) -> Result<Option<Self>, String> {
         let _guard = transaction_lock();
         recover_locked();
         if quality == EngineQuality::AsInGame { return Ok(None); }
@@ -376,7 +511,7 @@ impl VideoQualityGuard {
             return Err("A previous recording has a pending graphics backup. Close CS2 and restart FragLight before the next recording.".into());
         }
         ensure_idle()?;
-        let changed = stage_at(&cfg, quality, reshade)?;
+        let changed = stage_at(&cfg, quality, depth_aa, selected)?;
         // Do not construct/drop a guard while holding the transaction lock if
         // the selected preset was identical to the existing settings.
         if changed { Ok(Some(Self { cfg, armed: true })) } else { Ok(None) }
@@ -414,7 +549,7 @@ mod tests {
 
     fn fixture() -> String {
         let mut s = "\"video.cfg\"\r\n{\r\n\t\"setting.defaultres\"   \"1920\"\r\n\t\"setting.defaultresheight\"   \"1080\"\r\n".to_string();
-        for (k, v) in EngineQuality::Low.settings(false) {
+        for (k, v) in EngineQuality::Low.settings(false,None).unwrap() {
             s += &format!("\t\"{k}\"  \"{v}\"\r\n");
         }
         s += "\t\"setting.videocfg_hdr_detail\"  \"-1\"\r\n\t\"setting.unknown\"  \"123\"\r\n}\r\n";
@@ -442,12 +577,12 @@ mod tests {
     #[test]
     fn native_levels_are_distinct_and_as_in_game_is_exact() {
         let original = fixture();
-        assert_eq!(apply(&original, EngineQuality::AsInGame, false).unwrap(), original);
+        assert_eq!(apply(&original, EngineQuality::AsInGame, false, None).unwrap(), original);
         let mut texts = std::collections::HashSet::new();
         for quality in [EngineQuality::Low, EngineQuality::Medium, EngineQuality::High, EngineQuality::Maximum] {
-            let text = apply(&original, quality, false).unwrap();
+            let text = apply(&original, quality, false, None).unwrap();
             assert!(texts.insert(text.clone()));
-            for (key, value) in quality.settings(false) {
+            for (key, value) in quality.settings(false,None).unwrap() {
                 assert_eq!(find_value(&text, key).unwrap(), Some(value));
             }
             assert!(text.contains("\"setting.defaultres\"   \"1920\"\r\n"));
@@ -458,7 +593,7 @@ mod tests {
 
     #[test]
     fn reshade_override_does_not_change_other_graphics() {
-        let text = apply(&fixture(), EngineQuality::Maximum, true).unwrap();
+        let text = apply(&fixture(), EngineQuality::Maximum, true, None).unwrap();
         assert_eq!(find_value(&text, KEYS[2]).unwrap(), Some("0"));
         assert_eq!(find_value(&text, KEYS[3]).unwrap(), Some("1"));
         assert_eq!(find_value(&text, KEYS[4]).unwrap(), Some("3"));
@@ -469,11 +604,11 @@ mod tests {
         let original = fixture();
         let missing = original.replace(KEYS[2], "setting.not_a_real_key");
         let duplicated = original.clone() + "\"setting.msaa_samples\" \"4\"\n";
-        assert!(apply(&missing, EngineQuality::High, false).is_err());
-        assert!(apply(&duplicated, EngineQuality::High, false).is_err());
-        assert_eq!(apply(&missing, EngineQuality::AsInGame, false).unwrap(), missing);
+        assert!(apply(&missing, EngineQuality::High, false, None).is_err());
+        assert!(apply(&duplicated, EngineQuality::High, false, None).is_err());
+        assert_eq!(apply(&missing, EngineQuality::AsInGame, false, None).unwrap(), missing);
         let older = original.replace("setting.videocfg_parallax_detail", "setting.unrelated");
-        let text = apply(&older, EngineQuality::High, false).unwrap();
+        let text = apply(&older, EngineQuality::High, false, None).unwrap();
         assert_eq!(find_value(&text, "setting.videocfg_parallax_detail").unwrap(), None);
     }
 
@@ -483,15 +618,15 @@ mod tests {
         let path = d.cfg();
         let original = fixture();
         fs::write(&path, &original).unwrap();
-        assert!(stage_at(&path, EngineQuality::Maximum, false).unwrap());
+        assert!(stage_at(&path, EngineQuality::Maximum, false, None).unwrap());
         assert!(backup_path(&path).exists());
-        assert!(stage_at(&path, EngineQuality::Medium, false).is_err());
+        assert!(stage_at(&path, EngineQuality::Medium, false, None).is_err());
         assert_ne!(fs::read_to_string(&path).unwrap(), original);
         restore_at(&path, false).unwrap();
         assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
         assert!(!backup_path(&path).exists());
-        assert!(!stage_at(&path, EngineQuality::AsInGame, true).unwrap());
-        assert!(!stage_at(&path, EngineQuality::Low, false).unwrap());
+        assert!(!stage_at(&path, EngineQuality::AsInGame, true, None).unwrap());
+        assert!(!stage_at(&path, EngineQuality::Low, false, None).unwrap());
         assert!(!backup_path(&path).exists());
     }
 
@@ -500,7 +635,7 @@ mod tests {
         let d = Fixture::new();
         let path = d.cfg();
         fs::write(&path, fixture()).unwrap();
-        assert!(stage_at(&path, EngineQuality::Maximum, false).unwrap());
+        assert!(stage_at(&path, EngineQuality::Maximum, false, None).unwrap());
         let mark = backup_path(&path);
         let mut backup: Backup = serde_json::from_slice(&fs::read(&mark).unwrap()).unwrap();
         backup.owner_pid = std::process::id().wrapping_add(1);
@@ -517,7 +652,7 @@ mod tests {
         let path = d.cfg();
         let original = fixture();
         fs::write(&path, &original).unwrap();
-        assert!(stage_at(&path, EngineQuality::Maximum, false).unwrap());
+        assert!(stage_at(&path, EngineQuality::Maximum, false, None).unwrap());
         let current = fs::read_to_string(&path).unwrap();
         // User later changed shadows, resolution and an unrelated setting.
         let current = replace_existing(&current, &[
@@ -530,6 +665,36 @@ mod tests {
         assert_eq!(find_value(&text, KEYS[2]).unwrap(), Some("0"));
         assert_eq!(find_value(&text, "setting.defaultres").unwrap(), Some("2560"));
         assert_eq!(find_value(&text, "setting.unknown").unwrap(), Some("456"));
+    }
+
+    #[test]
+    fn custom_graphics_validates_all_fields_and_preserves_explicit_aa() {
+        let original=fixture();
+        let mut gfx=EngineGraphics::from_preset(EngineQuality::Maximum);
+        for field in GraphicsField::ALL {
+            for &value in field.values() {
+                assert!(gfx.set(field,value));
+                assert_eq!(gfx.value(field),value);
+                assert!(gfx.validate().is_ok());
+            }
+            assert!(!gfx.set(field,255));
+        }
+        for aa in [0,1,2,4,8] {
+            gfx.antialias=aa;
+            let text=apply(&original,EngineQuality::Custom,true,Some(gfx)).unwrap();
+            assert_eq!(find_value(&text,KEYS[2]).unwrap(),Some(if aa==1 {"0"} else {["0","1","2","3","4","5","6","7","8"][aa as usize]}));
+            assert_eq!(find_value(&text,KEYS[3]).unwrap(),Some(if aa==1 {"1"} else {"0"}));
+            assert!(text.contains("\"setting.defaultres\"   \"1920\""));
+        }
+        gfx.antialias=3;
+        assert!(apply(&original,EngineQuality::Custom,false,Some(gfx)).is_err());
+        gfx.antialias=4;gfx.shader=200;
+        assert!(apply(&original,EngineQuality::Custom,false,Some(gfx)).is_err());
+        let high=EngineGraphics::from_preset(EngineQuality::High);
+        assert_eq!(apply(&original,EngineQuality::Custom,false,None).unwrap(),apply(&original,EngineQuality::High,false,None).unwrap());
+        assert_eq!(serde_json::from_str::<EngineGraphics>("{}").unwrap(),high);
+        assert!(serde_json::from_str::<EngineGraphics>("{\"arbitraryKey\":1}").is_err());
+        assert_eq!(serde_json::from_value::<EngineGraphics>(serde_json::to_value(high).unwrap()).unwrap(),high);
     }
 
     #[test]

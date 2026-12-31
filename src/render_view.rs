@@ -65,6 +65,8 @@ pub struct RenderUi {
     pub(crate) progress: f32,
     pub(crate) error: Option<String>,
     warning: Option<String>,
+    screen_check: Option<(String, bool)>,
+    frame_check: Option<(String, bool)>,
     ask: Option<Ask>,
     pub(crate) overlay: Option<OverlayState>,
     pub(crate) download: Option<(String, f64, f64)>,
@@ -121,6 +123,8 @@ impl App {
                 r.checking = true;
                 r.error = None;
                 r.warning = None;
+                r.screen_check = None;
+                r.frame_check = None;
                 r.done = None;
                 r.ask = None;
                 return Task::perform(blocking(move || job::check(&inp).map(|i| (i, job::cs2_running()))), |x| Msg::Render(RMsg::Checked(x)));
@@ -170,6 +174,10 @@ impl App {
                         }
                         REv::Ev(Ev::Progress(p)) => r.progress = p,
                         REv::Ev(Ev::Warning(w)) => r.warning = Some(w),
+                        REv::Ev(Ev::ScreenCheck {text, warning, recorded}) => {
+                            if recorded {r.frame_check=Some((text,warning));}
+                            else {r.screen_check=Some((text,warning));}
+                        }
                         REv::Ev(Ev::Done(_)) => {
                             std::thread::spawn(|| {
                                 clipforge_core::badges::note_render();
@@ -208,6 +216,8 @@ impl App {
         r.running = true;
         r.error = None;
         r.warning = None;
+        r.screen_check = None;
+        r.frame_check = None;
         r.done = None;
         r.ask = None;
         r.download = None;
@@ -332,6 +342,9 @@ impl App {
         }
         if let Some(w) = &r.warning {
             c = c.push(note(w.clone(), col(0xffc857)));
+        }
+        for (msg, warning) in [&r.screen_check, &r.frame_check].into_iter().flatten() {
+            c = c.push(note(msg.clone(), col(if *warning {0xffc857} else {TEXT})));
         }
         if let Some(d) = &r.done {
             let mut list = column![text(t!("Done")).font(UI_M).size(15).color(col(0x5ee6a8))].spacing(8);

@@ -692,6 +692,7 @@ impl Input {
             "merge": cs.merge.on, "keepParts": cs.merge.keep,
             "partsDir": null,
             "reshade": fx.rtx, "ultra": self.ultra(), "engineQuality": fx.engine_quality,
+            "engineGraphics": fx.active_engine_graphics(),
             "reshadeCustom": fx.reshade_custom,
             "reshadePreset": fx.reshade_preset,
             "reshadeCustomPath": fx.reshade_custom_path,
@@ -1127,7 +1128,17 @@ mod tests {
         assert_eq!(job["reshade"], true);
         assert_eq!(job["width"], 2560);
         assert_eq!(job["height"], 1920);
+        assert!(job["engineGraphics"].is_null());
         let _: crate::rec::render::Job = serde_json::from_value(job).expect("renderer reads the engine preset");
+        let mut inp=inp;
+        inp.clip.fx.select_engine_quality(EngineQuality::Custom);
+        inp.clip.fx.engine_graphics.as_mut().unwrap().antialias=8;
+        let custom=inp.job("test.dem","h","",vec![]);
+        assert_eq!(custom["engineQuality"],"custom");
+        assert_eq!(custom["engineGraphics"]["antialias"],8);
+        assert_eq!(custom["width"],2560);
+        assert_eq!(custom["height"],1920);
+        let _:crate::rec::render::Job=serde_json::from_value(custom).unwrap();
     }
 
     #[test]

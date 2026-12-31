@@ -1,0 +1,24 @@
+FragLight Cinema — third-party shader notices
+
+Technicolor2 v1.0 (original by Prod80, optimized by CeeJay.dk) and LumaSharpen
+v1.5.0/1.5.1 (Christian Cann Schuldt Jensen / CeeJay.dk) are from SweetFX.
+MIT copyright (c) 2014 CeeJayDK; the exact upstream license accompanies them
+in LICENSE-SweetFX-MIT.txt. The ZIP entries exactly matched the official
+upstream files before adaptation.
+Source: https://github.com/CeeJayDK/SweetFX/tree/93ddf39b357f5da534ed6d34ba4ec8cc7dcfa361/Shaders/SweetFX
+License: https://github.com/CeeJayDK/SweetFX/blob/93ddf39b357f5da534ed6d34ba4ec8cc7dcfa361/LICENSE
+Local modification: removed the optional ReShadeUI.fxh include and replaced
+its UI annotation macros with the corresponding native ReShade 6.x UI
+annotations. No visual calculations or defaults were changed.
+
+ReShade.fxh is unmodified and carries SPDX CC0-1.0; the CC0 license text is
+in LICENSE-ReShade-CC0.txt.
+Source: https://github.com/crosire/reshade-shaders/blob/fd0022170615ce0d8162d219bff07232fa6dd84f/Shaders/ReShade.fxh
+License: https://creativecommons.org/publicdomain/zero/1.0/legalcode
+ReShadeUI.fxh, archive DLL, global ReShade.ini and other archive effects are
+not distributed or used by this Cinema integration.
+
+All three text notices are embedded in the native executable (include_bytes!)
+and are materialized with the shaders for Cinema. For the next approved
+portable release, also include copies of all three notices in the archive's
+licenses/ directory and verify their manifest digests; preserve prior notices.

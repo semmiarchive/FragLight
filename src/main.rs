@@ -951,7 +951,7 @@ impl App {
     fn view(&self) -> Element<'_, Msg> {
         if smoke_ui() {
             return column![
-                row![text("FragLight R12 · UI smoke").size(17), space::horizontal(), iced::widget::button("Close").on_press(Msg::Close)].spacing(12),
+                row![text("FragLight R13 · UI smoke").size(17), space::horizontal(), iced::widget::button("Close").on_press(Msg::Close)].spacing(12),
                 scrollable(self.effects_step()).height(Length::Fill)
             ].padding(16).spacing(10).into();
         }
@@ -2036,7 +2036,7 @@ fn main() -> iced::Result {
         let safe = std::env::var_os("CLIPFORGE_DATA").map(std::path::PathBuf::from)
             .and_then(|p| p.canonicalize().ok()).zip(std::env::temp_dir().canonicalize().ok())
             .is_some_and(|(p, t)| p.starts_with(&t) && p != t && p.is_dir()
-                && p.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.starts_with("fraglight-r12-ui-smoke-")));
+                && p.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.starts_with("fraglight-r13-ui-smoke-")));
         if !safe { std::process::exit(2); }
     }
     crash_log();
@@ -2074,7 +2074,7 @@ fn main() -> iced::Result {
     }
     if !smoke_ui() { std::thread::spawn(clipforge_core::csgo::recover); }
     let mut app = iced::application(App::new, App::update, App::view)
-        .title("FragLight Custom ReShade 0.32.2-R12")
+        .title("FragLight Custom ReShade 0.32.3-R13")
         .subscription(App::subscription)
         .theme(|_: &App| {
             Theme::custom(

@@ -6,7 +6,7 @@ fn main() {
         r.set_icon("assets/icon.ico");
         // Task Manager and the file properties show these
         r.set("ProductName", "FragLight Custom ReShade");
-        r.set("FileDescription", "FragLight Custom ReShade 0.32.2-R12");
+        r.set("FileDescription", "FragLight Custom ReShade 0.32.3-R13");
         r.compile().expect("app icon resource");
     }
 }

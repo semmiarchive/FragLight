@@ -200,6 +200,8 @@ pub struct Job {
     // Native CS2 video settings; independent from ReShade effects.
     #[serde(default)]
     engine_quality: super::video_quality::EngineQuality,
+    #[serde(default)]
+    engine_graphics: Option<super::video_quality::EngineGraphics>,
     // "full": HUD as in the demo, "killfeed": killfeed only, "match": our own player HUD (hud_N frames),
     // "game": the real CS2 player HUD (mirv_pov from our HLAE hook, pov.rs)
     #[serde(default)]
@@ -433,6 +435,8 @@ pub struct LastRender {
     pub rec_fps: u32,
     #[serde(default)]
     pub engine_quality: super::video_quality::EngineQuality,
+    #[serde(default)]
+    pub engine_graphics: Option<super::video_quality::EngineGraphics>,
     #[serde(default)]
     pub custom_look: Option<String>,
     #[serde(default)]
@@ -1400,9 +1404,11 @@ fn build_cfg(j: &Job, rec_fps: u32, work: &Path, cfg_dir: &Path) -> (String, Str
     // keep recording when the game isn't focused (you can go to the browser): unfocused CS2 by default
     // sleeps between frames and mutes audio, so recording would crawl and audio.wav would be silent
     c += "engine_no_focus_sleep 0\nsnd_mute_losefocus 0\n";
-    // The start key is armed only once the demo really plays: pressed during loading, clipforge_run would
-    // put the schedule in before the demo and its seek would go nowhere. mirv_cmd fires at demo ticks,
-    // so tick ARM_TICK means the demo is loaded and running. Until then the key only prints a hint.
+    // Arm only once the offline demo reaches a real playback tick. An early
+    // explicit start-key press changes the pending action, not the schedule:
+    // resume playback and consume that request at the existing safe arm tick.
+    // With no user press, the arm event merely makes the key ready.
+    c += &format!("alias {ARM_ACTION} \"exec {ARM_READY}\"\n");
     c += &format!("bind {} \"exec {ARM_WAIT}\"\n", j.start_key);
     c += &format!("mirv_cmd clear\nmirv_cmd addAtTick {ARM_TICK} \"exec {ARM}\"\n");
 
@@ -1412,14 +1418,16 @@ fn build_cfg(j: &Job, rec_fps: u32, work: &Path, cfg_dir: &Path) -> (String, Str
     if j.pixel.hud { c += crate::rec::pixel::HUD_CMDS; }
 
     let head = std::mem::take(&mut c);
-    // Then clipforge_run.cfg, which runs on F10 inside the loaded demo.
-    // First it takes the key away: a second press would add every clip's schedule again and seek back,
-    // and the clips would record twice over each other. mirv_cmd clear drops the arm event, so seeking
-    // back past ARM_TICK doesn't give the key back either.
-    // The user's cfg runs after the offline demo has loaded and before our
-    // generated bindings and schedule. Never open the console or change launch flags.
-    if j.load_cfg { c += "exec demo.cfg\n"; }
-    c += &format!("bind {} \"exec {ARM_BUSY}\"\nmirv_cmd clear\n", j.start_key);
+    // The user-triggered run (or a queued press consumed at the arm tick)
+    // transitions to busy BEFORE user cfg / scheduling. Repeated presses can
+    // resume the existing playback, never add clips or seek backwards again.
+    // Also disable the pending arm action: a seek past ARM_TICK must not start
+    // another recording. Reapply the busy binding after an optional user cfg.
+    // Never open the console or change launch flags.
+    let busy_start=format!("bind {} \"exec {ARM_BUSY}\"\nalias {ARM_ACTION} \"echo FragLight: recording has already started\"\n", j.start_key);
+    c += &busy_start;
+    if j.load_cfg { c += "exec demo.cfg\n"; c += &busy_start; }
+    c += "mirv_cmd clear\n";
     // Settings needed after every demo load (the game opens the job's next demos by itself,
     // see cf_<i>_load below)
     let mut per_demo = format!("spec_show_xray {}\n", j.xray as u8);
@@ -1441,9 +1449,11 @@ fn build_cfg(j: &Job, rec_fps: u32, work: &Path, cfg_dir: &Path) -> (String, Str
         // index right after the last clip of the same demo
     let group_end = |i: usize| (i..n).find(|&k| k + 1 >= n || demo_of(k + 1) != demo_of(i)).map_or(n, |k| k + 1);
     let mut files: Vec<(String, String)> = vec![
-        (ARM_WAIT.into(), "echo \"FragLight: the demo is still loading, press the key once it plays\"\n".into()),
-        (ARM.into(), format!("bind {} \"exec clipforge_run\"\n", j.start_key)),
-        (ARM_BUSY.into(), "echo \"FragLight: recording has already started\"\n".into()),
+        (ARM_WAIT.into(), format!("alias {ARM_ACTION} \"exec clipforge_run\"\ndemo_resume\necho \"FragLight: start requested; waiting for the demo to play\"\n")),
+        (ARM.into(), format!("{ARM_ACTION}\n")),
+        (ARM_READY.into(), format!("bind {} \"exec clipforge_run\"\n", j.start_key)),
+        (ARM_BUSY.into(), "demo_resume\necho \"FragLight: recording has already started; playback resumed\"\n".into()),
+        (ARM_DONE.into(), "echo \"FragLight: recording has finished\"\n".into()),
     ];
         // each clip's schedule separately, and the game only ever has the current clip's one: moments of two
         // players in one round overlap, and another clip's start or end would fire in the middle of this recording
@@ -1495,10 +1505,14 @@ fn build_cfg(j: &Job, rec_fps: u32, work: &Path, cfg_dir: &Path) -> (String, Str
                 end += &format!("demo_gototick {}\n", nx.start.saturating_sub(64));
             }
         }
-        // the last clip is recorded: bring the demo panel back while the game stays open for the assembly
-        if i + 1 == n && j.hide_demo_ui {
-            if j.pixel.hud { end += "demo_ui_mode 2\n"; }
-            end += "demoui\n";
+        // The last clip is recorded. Do not let the busy key resume the
+        // finished demo while the game remains open during assembly.
+        if i + 1 == n {
+            end += &format!("bind {} \"exec {ARM_DONE}\"\nalias {ARM_ACTION} \"exec {ARM_DONE}\"\n", j.start_key);
+            if j.hide_demo_ui {
+                if j.pixel.hud { end += "demo_ui_mode 2\n"; }
+                end += "demoui\n";
+            }
         }
         files.push((format!("cf_{}_e", i), end));
         // the camera is on its path a bit before the recording: the game's exposure settles
@@ -1613,13 +1627,18 @@ fn build_cfg(j: &Job, rec_fps: u32, work: &Path, cfg_dir: &Path) -> (String, Str
                 // recording schedule. This also covers a clip that begins before tick 96:
                 // seek back after scheduling rather than recording before the cfg.
                 go += "exec demo.cfg\n";
-                go += &format!("bind {} \"exec {ARM_BUSY}\"\nmirv_cmd clear\n", j.start_key);
+                go += &busy_start;
+                go += "mirv_cmd clear\n";
                 go += &per_demo;
                 go += &sched[i];
+                // A user cfg can pause playback again; resume only once the
+                // next demo has loaded and its existing schedule is installed.
+                go += "demo_resume\n";
                 go += &format!("demo_gototick {}\n", j.clips[i].start.saturating_sub(64));
                 format!("mirv_cmd addAtTick {ARM_TICK} \"exec cf_{i}_go\"\n")
             } else {
                 go += &per_demo;
+                go += "demo_resume\n";
                 if j.clips[i].start > 200 { go += &format!("demo_gototick {}\n", j.clips[i].start - 64); }
                 format!("{}mirv_cmd addAtTick 96 \"exec cf_{i}_go\"\n", sched[i])
             };
@@ -1627,9 +1646,12 @@ fn build_cfg(j: &Job, rec_fps: u32, work: &Path, cfg_dir: &Path) -> (String, Str
             files.push((format!("cf_{i}_load"), load));
         }
     }
-    // first the first clip's schedule, then the seek to it
+    // Install the first clip's schedule, resume a paused demo (including
+    // one paused by demo.cfg), then seek to the existing preroll. The same
+    // order is used by the local offline cs2side capture path.
     if let Some(first) = sched.first() { c += first; }
     if let Some(f) = j.clips.first() {
+        c += "demo_resume\n";
         c += &format!("demo_gototick {}\n", f.start.saturating_sub(64));
     }
     (head, c, files)
@@ -1684,13 +1706,18 @@ pub(crate) fn process_running(image: &str) -> bool {
 
 const PROGRESS_MARK: &str = "cfp_";
 
-// Start key states (see build_cfg): before the demo plays the key only prints a hint (ARM_WAIT), at demo
-// tick ARM_TICK it gets bound to clipforge_run (ARM), and the first press rebinds it to ARM_BUSY.
-// "execing clipforge_arm" in console.log tells the hint that the key works now.
+// Start key states (see build_cfg): before the demo plays, an explicit key
+// press queues one request (ARM_WAIT) and resumes playback. At ARM_TICK the
+// ARM_ACTION alias either binds a ready key (no prior user press) or consumes
+// the queued request. BUSY can only resume playback; DONE is inert.
+// "execing clipforge_arm" in console.log still marks the safe playback tick.
 const ARM_TICK: u32 = 96;
 const ARM_WAIT: &str = "clipforge_loading";
 const ARM: &str = "clipforge_arm";
+const ARM_ACTION: &str = "clipforge_on_arm";
+const ARM_READY: &str = "clipforge_ready";
 const ARM_BUSY: &str = "clipforge_busy";
+const ARM_DONE: &str = "clipforge_done";
 
 // The demo has loaded and the start key is armed
 fn start_key_armed(tail: &str) -> bool {
@@ -2097,6 +2124,15 @@ pub(crate) fn validate_demo_cfg(cs2: &str, enabled: bool) -> Result<(), String> 
     Err(t!("Cannot read demo.cfg at {path}. Put a readable file there or disable Load CFG.", path = file.display()))
 }
 
+// Preserve the established local demo launch; request the exact dimensions
+// with an undecorated window, rather than exclusive fullscreen.
+fn demo_launch_command(demo: &str, (w,h): (u32,u32))->String {
+    format!(
+        "-steam -insecure -novid -console -condebug -windowed -noborder -width {} -height {} +playdemo \"{}\" +exec clipforge",
+        w, h, demo.replace('\\', "/")
+    )
+}
+
 pub fn start_render(app: super::host::Sink, job: Job) -> Result<(), String> {
     let operation=crate::thumbnail_capture::operation_guard()?;
     start_render_with_guard(app,job,operation)
@@ -2109,19 +2145,30 @@ pub(crate) fn start_render_with_guard(app: super::host::Sink, mut job: Job, oper
     if job.clips.iter().any(|clip| !(1..=10).contains(&clip.slot)) {
         return Err(t!("player slot must be between 1 and 10").into());
     }
+    // Validate the exact chosen output size and checked Mega dimensions before
+    // touching any recording settings. Rebuilds don't launch a game window.
+    let capture = if job.reuse_last { None } else {
+        Some(crate::rec::display::capture_dimensions(job.width, job.height, if job.ultra { ULTRA_SS } else { 1 })
+            .ok_or(t!("Invalid recording dimensions. Choose a valid resolution before launching CS2."))?)
+    };
     // A rebuild processes existing footage and must not execute or require the cfg.
     validate_demo_cfg(&job.cs2, job.load_cfg && !job.reuse_last)?;
     // The app asks before closing the game (close_cs2); this is a safety net
     if !job.reuse_last && process_running("cs2.exe") {
         return Err(t!("CS2 is already running, close it and start the render again").into());
     }
+    use super::video_quality::EngineQuality;
+    let engine_graphics=(job.engine_quality==EngineQuality::Custom).then(||job.engine_graphics.unwrap_or_default());
+    if let Some(graphics)=engine_graphics { graphics.validate()?; }
+    let mut depth_aa=false;
     if !job.reuse_last {
         super::reshade::validate_selection(job.reshade,job.ultra,job.reshade_custom,&job.reshade_preset,&job.reshade_custom_path)?;
         if job.reshade_custom {
             super::reshade::validate_local_demo(&job.demo)?;
             for clip in &job.clips { if let Some(d)=clip.demo.as_deref() {super::reshade::validate_local_demo(d)?;} }
         }
-        super::video_quality::VideoQualityGuard::validate(job.engine_quality, job.reshade)?;
+        depth_aa=job.reshade && super::reshade::selection_uses_depth(job.ultra,job.reshade_custom,&job.reshade_preset,&job.reshade_custom_path)?;
+        super::video_quality::VideoQualityGuard::validate(job.engine_quality, depth_aa, engine_graphics)?;
     }
     CANCEL.store(false, Ordering::SeqCst);
     flow_music(&mut job);
@@ -2156,7 +2203,8 @@ pub(crate) fn start_render_with_guard(app: super::host::Sink, mut job: Job, oper
         clips: job.clips.iter().map(|c| (c.start, c.end)).collect(),
         width: job.width, height: job.height, rec_fps, takes: 0,
         engine_quality: job.engine_quality,
-        custom_look: super::reshade::custom_fingerprint(job.reshade_custom,&job.reshade_preset,&job.reshade_custom_path),
+        engine_graphics,
+        custom_look: super::reshade::recording_look_fingerprint(job.reshade,job.ultra,job.reshade_custom,&job.reshade_preset,&job.reshade_custom_path),
         demos: job.clips.iter().map(|c| c.demo.clone().unwrap_or_else(|| job.demo.clone())).collect(),
         moments: {
             let mut groups = std::collections::HashSet::new();
@@ -2173,9 +2221,9 @@ pub(crate) fn start_render_with_guard(app: super::host::Sink, mut job: Job, oper
             return Err(t!("the resolution differs from the last render, a new recording is needed").into());
         }
         if last.custom_look != meta.custom_look {
-            return Err("The custom ReShade look differs from the original recording; record again.".into());
+            return Err(t!("The ReShade look differs from the original recording; record again.").into());
         }
-        if last.engine_quality != job.engine_quality {
+        if last.engine_quality != job.engine_quality || last.engine_graphics != meta.engine_graphics {
             return Err("Graphics quality differs from the last render, a new recording is needed".into());
         }
         if last.rec_fps < rec_fps {
@@ -2220,13 +2268,10 @@ pub(crate) fn start_render_with_guard(app: super::host::Sink, mut job: Job, oper
     }
 
     let hlae_dir = Path::new(&job.hlae).parent().ok_or(t!("invalid HLAE path"))?.to_path_buf();
-    // "Mega quality": the window is ULTRA_SS times bigger. A window can't exceed the screen, so for the
-    // recording the display switches to a bigger mode (display.rs, needs AMD VSR / NVIDIA DSR)
-    let ss = if job.ultra { ULTRA_SS } else { 1 };
-    let cmdline = format!(
-        "-steam -insecure -novid -console -condebug -windowed -width {} -height {} +playdemo \"{}\" +exec clipforge",
-        job.width * ss, job.height * ss, job.demo.replace('\\', "/")
-    );
+    // Borderless fullscreen windowed where the exact chosen dimensions match
+    // the monitor. Custom aspect ratios/Mega sizes are never silently stretched.
+    let (launch_w, launch_h) = capture.unwrap_or((job.width, job.height));
+    let cmdline = demo_launch_command(&job.demo, (launch_w, launch_h));
     let total = job.clips.len();
     // HLAE's CS2 hook lives in the x64 subfolder (the root only has the 32-bit CS:GO hook)
     let mut dll = hlae_dir.join("x64").join("AfxHookSource2.dll");
@@ -2235,14 +2280,18 @@ pub(crate) fn start_render_with_guard(app: super::host::Sink, mut job: Job, oper
     // "As in game": the same hook but built with mirv_pov, from the HLAE copy next to it (pov.rs)
     if job.hud == "game" && !reuse { dll = crate::rec::pov::prepare(&hlae_dir)?; }
     // Native graphics belong to this recording only. The guard restores on early failure too.
-    let mut quality = if reuse { None } else { super::video_quality::VideoQualityGuard::prepare(job.engine_quality, job.reshade)? };
+    let mut quality = if reuse { None } else { super::video_quality::VideoQualityGuard::prepare(job.engine_quality, depth_aa, engine_graphics)? };
     // Pixel world goes in before the HLAE hook: it has to be there when the game opens its files
     let pixel_dll = if job.pixel.any() && !reuse { Some(crate::rec::pixel::prepare(&job.cs2, job.pixel)?) } else { None };
     // Cinematic RTX: ReShade loads as a second DLL after the HLAE hook, only for this game launch
-    let reshade_dll = if job.reshade && !reuse { Some(crate::rec::reshade::prepare_selected(job.ultra,job.reshade_custom,&job.reshade_preset,&job.reshade_custom_path)?) } else { None };
-    if job.ultra && !reuse {
-        if let Err(e) = crate::rec::display::raise_for(job.width * ss, job.height * ss) {
-                let _ = super::host::emit(&app, "render-warning", t!("Mega quality without double resolution: {e}. Enable AMD VSR (Adrenalin → gear → Display → Virtual Super Resolution) or NVIDIA DSR", e));
+    let legacy_depth_aa=depth_aa && job.engine_quality==EngineQuality::AsInGame;
+    let reshade_dll = if job.reshade && !reuse { Some(crate::rec::reshade::prepare_selected(job.ultra,job.reshade_custom,&job.reshade_preset,&job.reshade_custom_path,legacy_depth_aa)?) } else { None };
+    if !reuse && depth_aa && engine_graphics.is_some_and(|g|g.msaa()) {
+        super::host::emit(&app, "render-warning", t!("Depth effects (MXAO / SSR) may not work with MSAA. Your custom anti-aliasing setting is preserved."));
+    }
+    if let Some((w,h)) = capture.filter(|_| job.ultra) {
+        if let Err(e) = crate::rec::display::raise_for(w,h) {
+            super::host::emit(&app, "render-warning", t!("Mega quality: could not request a fitting primary-display mode: {e}. The actual recorded frame will be checked.", e));
         }
     }
 
@@ -2253,6 +2302,7 @@ pub(crate) fn start_render_with_guard(app: super::host::Sink, mut job: Job, oper
         // assembly, so previews cannot start while HLAE/FFmpeg owns the game.
         let _operation=operation;
         // a rebuild doesn't need the game: the take folders are already in the temp folder
+        let launch_at = std::time::SystemTime::now();
         let mut child = if reuse { None } else {
             let mut cmd = Command::new(&job.hlae);
             cmd.args(["-customLoader", "-noGui", "-autoStart"]);
@@ -2264,6 +2314,11 @@ pub(crate) fn start_render_with_guard(app: super::host::Sink, mut job: Job, oper
         // the recording ffmpeg (HLAE starts it inside the game) logs into the recording folder, which
         // shows why the encoder didn't start (crash.rs)
             if let Some(r) = crate::rec::crash::ffreport(&work) { cmd.env("FFREPORT", r); }
+            // Re-read the active desktop mode now, after the existing Mega
+            // switch request; this is only the primary display before launch.
+            if let Some(expected)=capture {
+                app(super::host::Ev::ScreenCheck { text: crate::rec::display::planned_window_text(expected), warning:false, recorded:false });
+            }
             match cmd.arg("-programPath").arg(&job.cs2).arg("-cmdLine").arg(&cmdline).spawn() {
                 Ok(c) => Some(c),
                 Err(_) => {
@@ -2284,8 +2339,8 @@ pub(crate) fn start_render_with_guard(app: super::host::Sink, mut job: Job, oper
         let mut handled: HashSet<PathBuf> = HashSet::new();
         let mut sizes: HashMap<PathBuf, (u64, u32)> = HashMap::new();
         let mut made = 0;
-        // "Mega quality": what frame width the game actually recorded (the window may not have outgrown the screen)
-        let mut ultra_got: Option<u32> = None;
+        // Probe the first finished raw frame, independent of OS window geometry.
+        let mut capture_got: Option<(u32,u32)> = None;
         let mut done_clips: Vec<crate::rec::toast::ToastClip> = Vec::new();
         // for each finished clip: (piece group, round, kills), to merge the pieces of one moment
         let mut done_info: Vec<(Option<u32>, u32, usize)> = Vec::new();
@@ -2314,6 +2369,7 @@ pub(crate) fn start_render_with_guard(app: super::host::Sink, mut job: Job, oper
         if !reuse {
             let (app, stop, log, clips, work) = (app.clone(), ov_stop.clone(), console_log.clone(), job.clips.clone(), work.clone());
             let key = job.start_key.to_uppercase();
+            let game_path = job.cs2.clone();
             thread::spawn(move || {
                 let total = clips.len();
                 let mut done_at: Option<Instant> = None;
@@ -2322,12 +2378,40 @@ pub(crate) fn start_render_with_guard(app: super::host::Sink, mut job: Job, oper
                 let mut seen: HashSet<PathBuf> = HashSet::new();
                 // sticky: the arm line can scroll out of the log tail while the game sits waiting for the key
                 let mut armed = false;
+                let mut stable = crate::rec::display::StableWindow::default();
+                let mut ready_since: Option<Instant> = None;
+                let mut check_done = false;
+                let mut checking_recording = false;
                 while !stop.load(Ordering::SeqCst) {
                     let tail = log_tail(&log).unwrap_or_default();
                     let tick = last_progress_tick(&tail);
                     armed |= start_key_armed(&tail);
                     seen.extend(takes(&work));
                     let n = seen.len();
+                    // Wait for the demo-ready marker instead of diagnosing a
+                    // splash/loading window. Check again when recording starts
+                    // in case demo.cfg or a user screen move changed the mode.
+                    let recording_requested = tail.contains("execing clipforge_run") || n>0;
+                    if recording_requested && !checking_recording {
+                        checking_recording=true;
+                        check_done=false;
+                        ready_since=None;
+                        stable=crate::rec::display::StableWindow::default();
+                    }
+                    if let Some(expected)=capture.filter(|_| (armed || checking_recording) && !check_done) {
+                        let ready=ready_since.get_or_insert_with(Instant::now);
+                        let sample=crate::rec::display::observe_game_window(&game_path,launch_at);
+                        if let Some(window)=stable.sample(sample) {
+                            let (text,warning)=window.report(expected);
+                            app(super::host::Ev::ScreenCheck {text,warning,recorded:false});
+                            check_done=true;
+                        } else if ready.elapsed()>=Duration::from_secs(12) {
+                            // A minimized/unstable/unidentified window isn't a
+                            // resolution failure. Raw recorded frames are checked separately.
+                            app(super::host::Ev::ScreenCheck {text:t!("The game window could not yet be verified; the actual recorded frame will be checked.").to_string(), warning:false,recorded:false});
+                            check_done=true;
+                        }
+                    }
                     let finished = recording_finished(&tail, total);
                     if finished { done_at.get_or_insert_with(Instant::now); }
                         // "recording done" stays up five seconds, after that the game can be minimized and the hint isn't needed
@@ -2429,8 +2513,14 @@ pub(crate) fn start_render_with_guard(app: super::host::Sink, mut job: Job, oper
                 let lyr_dir = work.join(format!("lyr_{i}"));
                 let done_before = handled.len() - 1;
                 let on_progress = |f: f64| emit(rec, (done_before as f64 + f) / total as f64);
-                if job.ultra && ultra_got.is_none() {
-                    ultra_got = media_size(&ff, &d.join("video.mp4")).map(|(w, _)| w);
+                if let Some((w,h))=capture.filter(|_|capture_got.is_none()) {
+                    if let Some((cw,ch))=media_size(&ff,&d.join("video.mp4")) {
+                        capture_got=Some((cw,ch));
+                        app(super::host::Ev::ScreenCheck {
+                            text:t!("First raw recording: requested {w}x{h}; actual video {cw}x{ch}.",w,h,cw,ch).to_string(),
+                            warning:(w,h)!=(cw,ch), recorded:true,
+                        });
+                    }
                 }
                 if finish_take(&job, &ff, d, &clip, &dst, hud, Some(lyr_dir.as_path()), &on_progress) {
                     made += 1;
@@ -2626,12 +2716,9 @@ pub(crate) fn start_render_with_guard(app: super::host::Sink, mut job: Job, oper
         if silent { let _ = super::host::emit(&app, "render-warning", t!("The video is ready, but the track couldn't be put into it").to_string()); }
         // after render-done: it doesn't clear the error by itself, so the warning stays visible
         if let Some(msg) = &crash_msg { let _ = super::host::emit(&app, "render-warning", msg.clone()); }
-        // the game window didn't outgrow the screen: clips are built, but without the resolution headroom
-        if let Some(w) = ultra_got.filter(|&w| w + 16 < job.width * ULTRA_SS) {
-            let _ = super::host::emit(&app, "render-warning", t!(
-                "Mega quality: the game recorded a frame {w} wide instead of {need}, the window didn't outgrow the screen. Clips are ready but without double resolution. Enable AMD VSR (Adrenalin → gear → Display → Virtual Super Resolution) or NVIDIA DSR",
-                w, need = job.width * ULTRA_SS
-            ));
+        // A missing/unreadable raw video size is unknown, not a match.
+        if capture.is_some() && capture_got.is_none() {
+            app(super::host::Ev::ScreenCheck {text:t!("The raw recording resolution could not be verified.").to_string(),warning:false,recorded:true});
         }
         // corner notification: you may have minimized the game and left, the clips are ready. After a crash it says
         // what happened instead of "done" (clips recorded before the crash are still in the folder)
@@ -2665,6 +2752,16 @@ mod replay_voice_tests {
     }
 
     #[test]
+    fn demo_launch_keeps_borderless_and_selected_dimensions() {
+        let normal=demo_launch_command("C:/recordings/clip.dem",(1440,1080));
+        assert!(normal.contains("-windowed -noborder -width 1440 -height 1080"));
+        let mega=demo_launch_command("C:/recordings/clip.dem",(3840,2160));
+        assert!(mega.contains("-windowed -noborder -width 3840 -height 2160"));
+        assert!(!normal.contains("-fullscreen"));
+        assert!(!mega.contains("-fullscreen"));
+    }
+
+    #[test]
     fn demo_cfg_is_opt_in_and_runs_before_recording_after_each_demo_load() {
         let mut j = job(false);
         j.clips[1].demo = Some("next.dem".into());
@@ -2676,14 +2773,20 @@ mod replay_voice_tests {
         j.load_cfg = true;
         let (head, run, files) = build_cfg(&j, 60, Path::new("w"), Path::new("cfg"));
         assert!(!head.contains("exec demo.cfg"));
-        assert!(run.starts_with("exec demo.cfg\n"));
+        let cfg=run.find("exec demo.cfg").unwrap();
         assert_eq!(run.matches("exec demo.cfg").count(), 1);
-        assert!(run.find("exec demo.cfg").unwrap() < run.find("mirv_cmd clear").unwrap());
+        assert!(run.find("bind f10 \"exec clipforge_busy\"").unwrap() < cfg);
+        assert!(run.rfind("bind f10 \"exec clipforge_busy\"").unwrap() > cfg);
+        assert!(cfg < run.find("mirv_cmd clear").unwrap());
+        assert!(run.find("exec cf_0_s").unwrap() < run.find("demo_resume").unwrap());
+        assert!(run.find("demo_resume").unwrap() < run.find("demo_gototick").unwrap());
         assert!(!file(&files, "cf_1_load").contains("cf_1_s"));
         let go = file(&files, "cf_1_go");
         assert!(go.starts_with("exec demo.cfg\n"));
         assert!(go.contains("exec cf_1_s"));
         assert!(go.find("exec demo.cfg").unwrap() < go.find("exec cf_1_s").unwrap());
+        assert!(go.find("exec cf_1_s").unwrap() < go.find("demo_resume").unwrap());
+        assert!(go.find("demo_resume").unwrap() < go.find("demo_gototick").unwrap());
         assert!(files.iter().all(|(name, _)| name != "demo" && name != "demo.cfg"));
     }
 
@@ -2717,16 +2820,42 @@ mod replay_voice_tests {
         let mut j = job(false);
         j.start_key = "f10".into();
         let (head, run, files) = build_cfg(&j, 60, Path::new("w"), Path::new("cfg"));
-        // at launch the key only prints a hint, and is armed at a demo tick
+        // No recording without explicit user key press: the initial action
+        // only binds a ready key when the existing safe tick is reached.
+        assert!(head.contains("alias clipforge_on_arm \"exec clipforge_ready\"\n"));
         assert!(head.contains("bind f10 \"exec clipforge_loading\"\n"));
         assert!(!head.contains("exec clipforge_run"));
+        assert!(!head.contains("mirv_streams record start"));
         assert!(head.contains("mirv_cmd addAtTick 96 \"exec clipforge_arm\"\n"));
-        assert_eq!(file(&files, "clipforge_arm"), "bind f10 \"exec clipforge_run\"\n");
-        // the first press takes the key away before scheduling anything
-        assert!(run.starts_with("bind f10 \"exec clipforge_busy\"\nmirv_cmd clear\n"));
-        assert!(!file(&files, "clipforge_busy").contains("exec"));
+        assert_eq!(file(&files, "clipforge_arm"), "clipforge_on_arm\n");
+        assert_eq!(file(&files, "clipforge_ready"), "bind f10 \"exec clipforge_run\"\n");
         assert!(start_key_armed("execing clipforge_arm.cfg"));
         assert!(!start_key_armed("execing clipforge_loading.cfg"));
+    }
+
+    #[test]
+    fn paused_demo_key_queues_once_resumes_before_seek_and_never_reschedules_busy() {
+        let mut j=job(false);
+        j.start_key="f10".into();
+        let (_,run,files)=build_cfg(&j,60,Path::new("w"),Path::new("cfg"));
+        let waiting=file(&files,"clipforge_loading");
+        // Early repeated presses assign the same pending action; no schedule,
+        // seek or direct recording until the safe demo playback tick.
+        assert!(waiting.starts_with("alias clipforge_on_arm \"exec clipforge_run\"\ndemo_resume\n"));
+        for forbidden in ["mirv_cmd", "demo_gototick", "mirv_streams record start", "demo_togglepause"] {assert!(!waiting.contains(forbidden));}
+        // Ready / queued start both converge on the same one-shot run.
+        assert!(run.starts_with("bind f10 \"exec clipforge_busy\"\nalias clipforge_on_arm \"echo FragLight: recording has already started\"\nmirv_cmd clear\n"));
+        assert_eq!(run.matches("exec cf_0_s\"").count(),1);
+        let scheduled=run.find("exec cf_0_s").unwrap();
+        let resume=run.find("demo_resume").unwrap();
+        let seek=run.find("demo_gototick 936").unwrap();
+        assert!(scheduled<resume && resume<seek);
+        let busy=file(&files,"clipforge_busy");
+        assert!(busy.starts_with("demo_resume\n"));
+        for forbidden in ["mirv_cmd", "demo_gototick", "clipforge_run", "mirv_streams record start", "demo_togglepause"] {assert!(!busy.contains(forbidden));}
+        assert!(file(&files,"cf_1_e").contains("bind f10 \"exec clipforge_done\""));
+        assert!(!file(&files,"clipforge_done").contains("demo_resume"));
+        assert!(!file(&files,"clipforge_done").contains("exec clipforge_run"));
     }
 
     #[test]

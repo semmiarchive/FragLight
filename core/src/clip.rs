@@ -44,6 +44,9 @@ pub struct Fx {
     pub ultra: bool,
     pub potato: bool,
     pub engine_quality: crate::rec::video_quality::EngineQuality,
+    /// Retain the last custom native graphics choices across regular presets.
+    #[serde(default)]
+    pub engine_graphics: Option<crate::rec::video_quality::EngineGraphics>,
     /// Pixel world (rec/pixel.rs) and its parts
     pub pixel: bool,
     pub pixel_weapons: bool,
@@ -54,6 +57,17 @@ pub struct Fx {
 }
 
 impl Fx {
+    pub fn select_engine_quality(&mut self, quality:crate::rec::video_quality::EngineQuality) {
+        use crate::rec::video_quality::{EngineGraphics,EngineQuality};
+        if quality==EngineQuality::Custom && self.engine_graphics.is_none() {
+            self.engine_graphics=Some(EngineGraphics::from_preset(self.engine_quality));
+        }
+        self.engine_quality=quality;
+    }
+    pub fn active_engine_graphics(&self)->Option<crate::rec::video_quality::EngineGraphics> {
+        (self.engine_quality==crate::rec::video_quality::EngineQuality::Custom).then(||self.engine_graphics.unwrap_or_default())
+    }
+
     pub fn pixel_parts(&self) -> crate::rec::pixel::Parts {
         crate::rec::pixel::Parts { weapons: self.pixel && self.pixel_weapons, hud: self.pixel && self.pixel_hud, sounds: self.pixel && self.pixel_sounds }
     }
@@ -96,6 +110,7 @@ impl Default for Fx {
             ultra: false,
             potato: false,
             engine_quality: Default::default(),
+            engine_graphics: None,
             pixel: false,
             pixel_weapons: true,
             pixel_hud: true,

@@ -6,6 +6,8 @@ pub enum Ev {
     /// 0..100
     Progress(f32),
     Warning(String),
+    /// Launch/window diagnostics, distinct from the first raw recorded frame.
+    ScreenCheck { text: String, warning: bool, recorded: bool },
     Error(String),
     Done(String),
     /// hint over the game; None hides it

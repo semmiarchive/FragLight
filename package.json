@@ -1,0 +1,16 @@
+{
+  "name": "fraglight",
+  "private": true,
+  "version": "0.32.0",
+  "scripts": {
+    "parser": "node scripts/bundle-parser.cjs",
+    "release": "node installer/release.cjs"
+  },
+  "dependencies": {
+    "@laihoe/demoparser2": "^0.42.0",
+    "@laihoe/demoparser2-win32-x64-msvc": "file:vendor/demoparser2-win32-x64-msvc"
+  },
+  "overrides": {
+    "@laihoe/demoparser2-win32-x64-msvc": "$@laihoe/demoparser2-win32-x64-msvc"
+  }
+}

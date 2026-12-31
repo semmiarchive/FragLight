@@ -1,0 +1,52 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# FragLight
+*.dem
+*.mp4
+# ролики лендинга (site/make-media.mjs) — исключение
+!site/media/*.mp4
+# демо-ролик для README
+!docs/demo.mp4
+# assembled by scripts/bundle-parser.cjs
+res/parser
+res/parser-r5
+res/parser-r6
+res/parser-r8
+res/parser-r9
+res/parser-r7
+# old build folders
+src-tauri/
+# local build settings (target dir on another drive)
+.cargo/
+target/
+
+# ключи подписи обновлений никогда не коммитим
+*.key
+*.key.pub
+
+# локальные настройки редактора
+.claude/
+CLAUDE.md

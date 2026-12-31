@@ -1,0 +1,9 @@
+# R9 kill-frame cache
+
+The Moments basket does not invent an image from a map or search unrelated video files. Every preview identifies the selected source demo by its existing canonical metadata fingerprint, exact selected player/slot, actual kill-event tick and versioned camera-verified native-POV near-kill profile. A grouped clip uses its latest selected kill as the reference. A source change invalidates the cached result. An older reel lacking source provenance has no preview until its demo is verified again.
+
+Preview frames are PNG images downscaled to a maximum of 640 x 360, preserving aspect ratio. They depict original game footage, not the eventual stylized render (no added effects, substituted skins or music). The profile is versioned to avoid promising current render styling. Nothing is launched while drawing the basket.
+
+An explicit offline capture measures actual HLAE camera time and position/orientation against read-only demo samples to identify the requested player and a frame within zero to eight ticks after the selected kill. The observed demo tick and corresponding decoded video timestamp are recorded in the cache metadata. Legacy and ordinary raw output videos without camera proof are not accepted, even when their filenames or scheduled times match. If camera proof is missing or ambiguous, the preview remains unavailable. The verified small cached image may persist after intentional cleanup of its temporary source; an extant source that changes invalidates the image.
+
+Local storage is bounded (512 images / 64 MiB, 1024 provenance entries), with unique content-addressed image paths, source-checked metadata and atomic writes. Decode uses one FFmpeg process at a time, low thread count, cancellation and timeout. No downloads, network, anti-cheat changes, game start, or source video/demo rewrites are performed by the cache.

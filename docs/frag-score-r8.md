@@ -1,0 +1,18 @@
+# Frag Score R8 (offline demo heuristic)
+
+Frag Score is independent of the legacy competitive points. Its six criteria use a 1–10 scale, rounded to one decimal for display. Formula: 25% cleanliness, 20% mechanics, 15% difficulty, 15% visual impact, 20% pace, 5% game context.
+
+For each of the first four criteria of multi-kill clips, use 70% mean observed per-kill quality plus 30% best observed per-kill quality. There is no multiplier for number of kills. Timing considers average and longest distinct kill interval and lead/tail context. Confirmed POV-specific defuse intervals are subtracted from the timing estimate because R7 removes them at render. Other recording settings may further affect eventual video duration.
+
+Missing observations are not zero. Each criterion contributes its observed fraction of weight. The overall score is the weighted mean of known contributions, and coverage reports their total weight in percent. Coverage is not a probability. A score with less than 65% evidence should be marked preliminary and excluded from score-based automatic selection. Context is available with a round roster. Aesthetic classification is a heuristic from demo events, not an actual judgement of image quality or confirmed aiming intent.
+
+- **Cleanliness:** use a uniquely associated lethal gunfire/hurt/death event. Examine the preceding contiguous gunfire engagement, at most three seconds, reset at a prior own death event, confirmed other-target hit, weapon change or long pause. Count recorded gunfire, not pellets. A shot without observed damage in its disambiguated two-tick hitscan window counts as a miss proxy. Ambiguous overlapping shots or unknown weapon evidence make the engagement unknown. R5 validated one-shot receives a clear bonus; no bonus from headshot here. Expected additional hits differ for bolt-action and spray-capable weapons.
+- **Mechanics:** R5 pre-shot contiguous view samples for true flicks, score scales with angular displacement and angular speed. A known negative requires near-complete lookback. Fast net change in exact observed lethal-shot directions between distinct selected victims is a conservative alternate observation, taking the maximum, not summing with a flick. This is not a claim of continuous tracking.
+- **Difficulty:** death/shot airborne evidence, explicit sniper no-scope, weapon-normalized distance, knife/taser. Combine only the strongest plus small distinct bonuses. Lack of accessible fields reduces coverage.
+- **Spectacle:** headshot, wallbang, blind and through-smoke evidence; body-shot sniper outcomes are not heavily penalized. These flags are impact proxies, not proof the effect is visible.
+- **Pace:** average and worst inter-kill gaps normalized per gap; solo has no inter-kill penalty and still requires sensible lead/tail. Long clips or pauses do not get an undeserved benefit merely for more kills.
+- **Context:** minor bonus for confirmed clutch and round-ending kill, not quantity/competitive ranking.
+
+Strict montage mode flags a clip ineligible when any selected kill has >1 observed bounded misses. Eligible means each selected kill has an observed bounded shot engagement with <=1 miss; otherwise unknown (including non-firearm or ambiguous events). Manual selection is not prevented. No scoring criterion uses music, game modifications or online data.
+
+The initial weights are editorial heuristics, not fitted to the user's subjective ratings. Calibration requires an explicitly labeled collection of manually rated clips; keep solo and multi-kill distributions separate and check scores across weapon types. No training, network or payment is required.

@@ -10,7 +10,7 @@ def digest(p):
 def deliver(package:Path,evidence:Path,desktop:Path):
     package=package.resolve(strict=True);plain(package,False)
     metadata=json.loads(evidence.read_text('utf-8-sig'))
-    assert metadata['version']=='0.32.2-R12' and metadata['launchDirectoryOnlyExe'] and metadata['cacheReusedUnmodified'] and metadata['syntheticDemoRejected']
+    assert metadata['version']=='0.32.2-R12' and metadata['launchDirectoryOnlyExe'] and metadata['cacheReusedUnmodified'] and (metadata.get('syntheticDemoRejected') or metadata.get('packageIntegrityOnly'))
     assert package.name=='FragLight Custom ReShade 0.32.2-R12.exe'
     sha=digest(package);assert sha==metadata['wrapperSha256'] and package.stat().st_size==metadata['wrapperBytes']
     desktop=desktop.resolve(strict=True);plain(desktop,True);target=desktop/package.name

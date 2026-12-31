@@ -5,9 +5,11 @@ use anim::Tween;
 use clipforge_core::settings::{self, RATIOS, RESOLUTIONS, START_KEYS};
 use clipforge_core::system::{self, SystemInfo};
 use iced::advanced::widget::{self, Operation, operation};
-use iced::widget::{Space, canvas, column, container, mouse_area, row, space, text, text_input};
+use iced::widget::{Space, button, canvas, column, container, mouse_area, row, space, text, text_input};
 use iced::{Background, Border, Color, Element, Length, Padding, Point, Rectangle, Shadow, Size, Task, Vector, mouse};
 use std::time::Instant;
+
+const FRAGLIGHT_REPOSITORY_URL: &str = "https://github.com/semmiarchive/FragLight";
 
 const PATH_LABELS: [&str; 3] = ["HLAE.exe", "cs2.exe", "where to save highlights"];
 
@@ -59,6 +61,8 @@ pub enum SMsg {
     LobbyMem(bool),
     Lang(&'static str),
     SysCheck,
+    /// User explicitly selected the fixed repository link in About.
+    OpenRepository,
     Diag,
     DiagDone(Result<String, String>),
     /// CS2 build seen at start, and whether it changed since the last start
@@ -198,6 +202,11 @@ impl App {
                 self.sys_busy = true;
                 let out = self.settings.paths.out.clone();
                 return Task::perform(blocking(move || system::info(&out)), |i| Msg::Settings(SMsg::SysInfo(Box::new(i))));
+            }
+            SMsg::OpenRepository => {
+                // A fixed HTTPS destination, opened only by the explicit button.
+                // Neither settings rendering nor background update probes use this.
+                clipforge_core::util::open_url(FRAGLIGHT_REPOSITORY_URL);
             }
             SMsg::Diag => {
                 self.diag_busy = true;
@@ -520,6 +529,7 @@ impl App {
             fact(t!("UI").into(), "iced · wgpu".into()),
             fact(t!("recording engine").into(), "HLAE + ffmpeg".into()),
             fact(t!("data").into(), clipforge_core::util::data_dir().to_string_lossy().into_owned()),
+            repository_link(),
             self.update_line(),
             self.diag_line(),
         ]
@@ -610,6 +620,39 @@ impl App {
         .padding([8, 0]);
         hoverable(body, hid, msg)
     }
+}
+
+/// The label is localized; the complete repo URL is always visible and is
+/// the button's only destination. It wraps naturally in the About half-card.
+fn repository_link<'a>() -> Element<'a, Msg> {
+    let link = button(row![
+        text(FRAGLIGHT_REPOSITORY_URL).font(MONO).size(12.5)
+            .wrapping(text::Wrapping::WordOrGlyph).width(Length::Fill),
+        text("↗").size(14),
+    ].spacing(8).align_y(iced::Alignment::Center))
+        .on_press(Msg::Settings(SMsg::OpenRepository))
+        .width(Length::Fill)
+        .padding([8, 10])
+        .style(|_, state| {
+            let hovered = matches!(state, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(ca(ACC, if hovered { 0.13 } else { 0.05 }))),
+                text_color: col(ACC),
+                border: Border {
+                    color: ca(ACC, if hovered { 0.7 } else { 0.33 }),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            }
+        });
+    container(column![
+        text(t!("GitHub repository")).font(UI_M).size(12.5).color(col(DIM)),
+        link,
+    ].spacing(5))
+        .padding(Padding { top: 10.0, bottom: 3.0, ..Padding::ZERO })
+        .width(Length::Fill)
+        .into()
 }
 
 fn hoverable<'a>(e: impl Into<Element<'a, Msg>>, id: H, msg: Msg) -> Element<'a, Msg> {
@@ -1017,5 +1060,46 @@ mod custom_resolution_ui_tests {
         assert!(d.as_ref().unwrap().validated().is_none());
         ResolutionDraft::edit(&mut d,"1440x1080",false,"1920".into());
         assert_eq!(d.as_ref().unwrap().validated(),Some(("2560x1920".into(),"4:3")));
+    }
+}
+
+// Headless real-widget click test: no app construction, no browser/network,
+// no account/profile settings reads or writes. Only inspect the emitted message.
+#[cfg(test)]
+mod repository_link_tests {
+    use super::*;
+    use iced::advanced::renderer::Headless;
+    use iced_runtime::user_interface::{Cache, UserInterface};
+
+    #[test]
+    fn exact_repository_link_dispatches_only_the_click() {
+        assert_eq!(FRAGLIGHT_REPOSITORY_URL, "https://github.com/semmiarchive/FragLight");
+        let mut renderer = iced::futures::executor::block_on(
+            <iced::Renderer as Headless>::new(crate::UI, 14.0.into(), Some("tiny-skia"))
+        ).unwrap();
+        for width in [190.0f32, 340.0, 620.0] {
+            let mut view = UserInterface::build(repository_link(), Size::new(width, 120.0),
+                Cache::new(), &mut renderer);
+            let mut hits = 0;
+            // A pointer scan across the link tests even wrapped/narrow layouts.
+            for y in (3..110).step_by(7) {
+                for x in (4..width as i32).step_by(13) {
+                    let at = Point::new(x as f32, y as f32);
+                    let mut messages = Vec::new();
+                    for event in [
+                        mouse::Event::CursorMoved { position: at },
+                        mouse::Event::ButtonPressed(mouse::Button::Left),
+                        mouse::Event::ButtonReleased(mouse::Button::Left),
+                    ] {
+                        view.update(&[iced::Event::Mouse(event)], mouse::Cursor::Available(at),
+                            &mut renderer, &mut iced::advanced::clipboard::Null, &mut messages);
+                    }
+                    assert!(messages.iter().all(|m| matches!(m, Msg::Settings(SMsg::OpenRepository))));
+                    assert!(messages.len() <= 1, "one click opens at most one browser");
+                    hits += messages.len();
+                }
+            }
+            assert!(hits > 0, "repository link clickable at width {width}");
+        }
     }
 }

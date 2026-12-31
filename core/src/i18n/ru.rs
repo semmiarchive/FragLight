@@ -1,6 +1,7 @@
 // Russian UI strings, keyed by the English literal used in code.
 // Plural entries hold three forms separated by "|": 1, 2-4, 5+.
 pub static RU: &[(&str, &str)] = &[
+    ("GitHub repository", "Репозиторий GitHub"),
     ("Custom ReShade", "Custom ReShade"),
     ("choose or import a preset", "готовый или свой пресет"),
     ("Choose a prepared look or import your own compatible INI. Only used for offline demo recording.", "Выберите готовый пресет или импортируйте свой совместимый INI. Только для записи офлайн-демо."),

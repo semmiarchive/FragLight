@@ -11,7 +11,7 @@ use std::time::Duration;
 
 const HV_GO: u32 = 0;
 const HV_CHECK: u32 = 1;
-pub(crate) const CURRENT_TAG:&str=concat!("v",env!("CARGO_PKG_VERSION"),"-R11");
+pub(crate) const CURRENT_TAG:&str=concat!("v",env!("CARGO_PKG_VERSION"),"-R12");
 pub(crate) fn check_current()->Result<Option<Release>,String>{update::check(CURRENT_TAG)}
 #[derive(Debug,Clone)]
 pub enum UpdateOutcome{Applied,Downloaded(std::path::PathBuf)}
